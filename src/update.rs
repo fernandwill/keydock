@@ -14,11 +14,14 @@ const USER_AGENT: &str = concat!("keydock/", env!("CARGO_PKG_VERSION"));
 // Delayed so that startup, and the short-lived keydocks in tests/tray_quit.py, make no request.
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+// Often only the network was not ready yet, for example right after sign-in.
+const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 // tag_name sits near the start of the release JSON, so a long asset list can be cut off.
 const MAX_BODY_BYTES: usize = 1 << 20;
 const READ_CHUNK_BYTES: usize = 8192;
 
-/// Checks for a newer release after FIRST_CHECK_DELAY and then daily. `wake` runs after each send.
+/// Checks for a newer release after FIRST_CHECK_DELAY and then daily, or after RETRY_INTERVAL if a
+/// check failed. `wake` runs after each send.
 pub fn spawn_checker(results: Sender<Outcome>, wake: impl Fn() + Send + 'static) {
     thread::spawn(move || {
         thread::sleep(FIRST_CHECK_DELAY);
@@ -30,11 +33,15 @@ pub fn spawn_checker(results: Sender<Outcome>, wake: impl Fn() + Send + 'static)
                     Err(error) => Outcome::Failed(describe(&error)),
                 },
             };
+            let pause = match result {
+                Outcome::Failed(_) => RETRY_INTERVAL,
+                Outcome::UpToDate | Outcome::Available(_) => CHECK_INTERVAL,
+            };
             if results.send(result).is_err() {
                 return;
             }
             wake();
-            thread::sleep(CHECK_INTERVAL);
+            thread::sleep(pause);
         }
     });
 }
