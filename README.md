@@ -4,7 +4,7 @@ keydock is a Windows 10 and 11 x64 tray app that blocks a laptop's built-in keyb
 
 ## Run keydock
 
-With a current stable Rust toolchain installed, run this command from the repository root:
+With a current stable Rust toolchain and the Visual Studio Build Tools ("C++ build tools" workload, for the linker) installed, run this command from the repository root:
 
 ```sh
 cargo run
