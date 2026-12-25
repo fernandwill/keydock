@@ -2,16 +2,18 @@ use std::ffi::c_void;
 use windows::Win32::{
     Devices::{
         DeviceAndDriverInstallation::{
-            CM_NOTIFY_ACTION, CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, CM_NOTIFY_EVENT_DATA,
-            CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_0, CM_NOTIFY_FILTER_0_0,
-            CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CM_Register_Notification,
-            CM_Unregister_Notification, CR_SUCCESS, DIGCF_PRESENT, GUID_DEVCLASS_KEYBOARD,
-            HCMNOTIFICATION, HDEVINFO, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
-            SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW,
+            CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_NOTIFY_ACTION,
+            CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER,
+            CM_NOTIFY_FILTER_0, CM_NOTIFY_FILTER_0_0, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            CM_Register_Notification, CM_Unregister_Notification, CR_SUCCESS, DIGCF_PRESENT,
+            GUID_DEVCLASS_KEYBOARD, HCMNOTIFICATION, HDEVINFO, SP_DEVINFO_DATA,
+            SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+            SetupDiGetDevicePropertyW,
         },
         HumanInterfaceDevice::GUID_DEVINTERFACE_KEYBOARD,
         Properties::{
-            DEVPKEY_Device_HardwareIds, DEVPKEY_Device_InLocalMachineContainer, DEVPROPTYPE,
+            DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_HardwareIds,
+            DEVPKEY_Device_InLocalMachineContainer, DEVPROPTYPE,
         },
     },
     Foundation::{DEVPROPKEY, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
@@ -102,6 +104,8 @@ unsafe extern "system" fn on_keyboard_change(
 
 // Same size as the Interception buffer, in bytes.
 const HARDWARE_ID_BYTES: usize = 1024;
+// USB names have at most 126 UTF-16 units and Bluetooth names at most 248, plus the NUL.
+const NAME_BYTES: usize = 512;
 
 struct DeviceList(HDEVINFO);
 
@@ -119,6 +123,8 @@ pub struct Present {
     pub id: String,
     /// Windows counts it as part of the PC.
     pub internal: bool,
+    /// The name an external keyboard reports, for example `Keychron V5`.
+    pub name: Option<String>,
 }
 
 /// Every keyboard that Windows lists as present. Unlike the Interception driver, Windows has no
@@ -149,22 +155,61 @@ pub fn present_keyboards() -> windows::core::Result<Vec<Present>> {
         .is_some()
             && local[0] != 0;
         let mut ids = [0u8; HARDWARE_ID_BYTES];
-        if let Some(bytes) = property(&list, &device, &DEVPKEY_Device_HardwareIds, &mut ids) {
-            let units: Vec<u16> = ids[..bytes]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_le_bytes(*pair))
-                .collect();
-            if let Some(id) = crate::interception::hardware_ids(&units, bytes as u32).first() {
-                present.push(Present {
-                    id: id.clone(),
-                    internal,
-                });
-            }
+        if let Some(bytes) = property(&list, &device, &DEVPKEY_Device_HardwareIds, &mut ids)
+            && let Some(id) = first_string(&ids[..bytes])
+        {
+            // The parent of a built-in PS/2 keyboard is a chip on the mainboard, so its name
+            // would mislead.
+            let name = if internal {
+                None
+            } else {
+                reported_name(&device)
+            };
+            present.push(Present { id, internal, name });
         }
     }
     Ok(present)
+}
+
+/// The first string in a string or multi-string property.
+fn first_string(bytes: &[u8]) -> Option<String> {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    crate::interception::hardware_ids(&units, bytes.len() as u32)
+        .into_iter()
+        .next()
+}
+
+/// The name that `device` reports. Windows keeps it on the parent (the USB device), and calls every
+/// keyboard itself "HID Keyboard Device". A keyboard without a name is normal, so no error.
+fn reported_name(device: &SP_DEVINFO_DATA) -> Option<String> {
+    let mut parent = 0u32;
+    if unsafe { CM_Get_Parent(&mut parent, device.DevInst, 0) } != CR_SUCCESS {
+        return None;
+    }
+    let mut kind = DEVPROPTYPE::default();
+    let mut name = [0u8; NAME_BYTES];
+    let mut bytes = NAME_BYTES as u32;
+    let result = unsafe {
+        CM_Get_DevNode_PropertyW(
+            parent,
+            &DEVPKEY_Device_BusReportedDeviceDesc,
+            &mut kind,
+            Some(name.as_mut_ptr()),
+            &mut bytes,
+            0,
+        )
+    };
+    if result != CR_SUCCESS {
+        return None;
+    }
+    let name = first_string(&name[..bytes as usize])?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Reads a device property into `buffer`; returns the bytes written.

@@ -387,16 +387,20 @@ fn fill_keyboards(
         match entry {
             Entry::BuiltIn { device, id } => {
                 found.built_in |= interception::device_bit(device);
-                submenu.append(&disabled(&format!("{id} (built-in)")))?;
+                submenu.append(&disabled(&built_in_label(&id)))?;
             }
             Entry::Unblockable(id) => {
-                let text = format!("{id} (built-in, not blockable until Windows restarts)");
+                let label = built_in_label(&id);
+                let text = format!("{label}: not blockable until Windows restarts");
                 submenu.append(&disabled(&text))?;
             }
-            Entry::External { vid_pid, id, slot } => {
-                let text = interception::menu_text(&format!("{vid_pid}: {id}"));
+            Entry::External {
+                vid_pid,
+                label,
+                slot,
+            } => {
                 let checked = config.allowlist.contains(&vid_pid);
-                let item = CheckMenuItem::new(text, true, checked, None);
+                let item = CheckMenuItem::new(interception::menu_text(&label), true, checked, None);
                 submenu.append(&item)?;
                 found.checkboxes.insert(item.id().clone(), vid_pid.clone());
                 if slot {
@@ -418,6 +422,11 @@ fn fill_keyboards(
     Ok(found)
 }
 
+fn built_in_label(id: &str) -> String {
+    let short = interception::vid_pid(id);
+    format!("Built-in keyboard ({})", short.as_deref().unwrap_or(id))
+}
+
 #[derive(Debug, PartialEq)]
 enum Entry {
     /// Part of the PC and in the driver's list, so keydock can block it.
@@ -429,7 +438,8 @@ enum Entry {
     Unblockable(String),
     External {
         vid_pid: String,
-        id: String,
+        /// The reported name and VID:PID, or VID:PID and hardware ID for a keyboard without a name.
+        label: String,
         /// Every interface has a driver slot. Without one the driver drops the keyboard's input,
         /// so it must not trigger the block.
         slot: bool,
@@ -464,9 +474,13 @@ fn entries(driver: &[Keyboard], present: &[Present]) -> Vec<Entry> {
                     .iter()
                     .filter(|p| interception::vid_pid(&p.id).as_ref() == Some(&vid_pid))
                     .all(|p| in_driver(&p.id).is_some());
+                let label = match &keyboard.name {
+                    Some(name) => format!("{name} ({vid_pid})"),
+                    None => format!("{vid_pid}: {}", keyboard.id),
+                };
                 entries.push(Entry::External {
                     vid_pid,
-                    id: keyboard.id.clone(),
+                    label,
                     slot,
                 });
             }
@@ -920,6 +934,7 @@ mod tests {
         Present {
             id: id.to_string(),
             internal,
+            name: None,
         }
     }
 
@@ -941,10 +956,35 @@ mod tests {
                 },
                 Entry::External {
                     vid_pid: "3434:0351".into(),
-                    id: KEYCHRON.into(),
+                    label: format!("3434:0351: {KEYCHRON}"),
                     slot: false
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn an_external_keyboard_is_labeled_with_its_reported_name() {
+        let named = Present {
+            name: Some("Keychron V5".into()),
+            ..present(KEYCHRON, false)
+        };
+        assert_eq!(
+            entries(&[keyboard(3, KEYCHRON)], &[named]),
+            [Entry::External {
+                vid_pid: "3434:0351".into(),
+                label: "Keychron V5 (3434:0351)".into(),
+                slot: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_built_in_keyboard_is_labeled_with_its_shortest_id() {
+        assert_eq!(built_in_label(ITE), "Built-in keyboard (048D:C197)");
+        assert_eq!(
+            built_in_label(r"ACPI\VEN_IDEA&DEV_0100"),
+            r"Built-in keyboard (ACPI\VEN_IDEA&DEV_0100)"
         );
     }
 
@@ -953,7 +993,7 @@ mod tests {
         let present = [present(KEYCHRON, false), present(KEYCHRON_2, false)];
         let external = |slot| Entry::External {
             vid_pid: "3434:0351".into(),
-            id: KEYCHRON.into(),
+            label: format!("3434:0351: {KEYCHRON}"),
             slot,
         };
         let both = [
@@ -984,7 +1024,7 @@ mod tests {
             [
                 Entry::External {
                     vid_pid: "046D:C547".into(),
-                    id: r"HID\VID_046D&PID_C547&REV_0402&MI_01&Col01".into(),
+                    label: r"046D:C547: HID\VID_046D&PID_C547&REV_0402&MI_01&Col01".into(),
                     slot: false
                 },
                 Entry::Other(r"ACPI\VEN_ABCD&DEV_0001".into()),
