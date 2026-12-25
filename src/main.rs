@@ -337,6 +337,18 @@ struct Found {
     built_in: Devices,
 }
 
+impl Found {
+    /// Without a reliable list keydock cannot know what is connected, so it must not block. The
+    /// external keyboards and checkboxes stay, so the next good scan is not taken for a new
+    /// connection and the menu still works.
+    fn scan_failed(&mut self) {
+        self.built_in = 0;
+        // Forces the next scan to rebuild the menu.
+        self.keyboards.clear();
+        self.present.clear();
+    }
+}
+
 fn disabled(text: &str) -> MenuItem {
     MenuItem::new(interception::menu_text(text), false, None)
 }
@@ -474,14 +486,18 @@ impl Rescans {
             None => false,
             Some(until) if Instant::now() < until => true,
             Some(_) => {
-                self.until = None;
-                if self.timer != 0 {
-                    // A timer that fails to stop only causes extra ticks, which `until` ignores.
-                    let _ = unsafe { KillTimer(None, self.timer) };
-                    self.timer = 0;
-                }
+                self.stop();
                 true
             }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.until = None;
+        if self.timer != 0 {
+            // A timer that fails to stop only causes extra ticks, which `until` ignores.
+            let _ = unsafe { KillTimer(None, self.timer) };
+            self.timer = 0;
         }
     }
 }
@@ -704,17 +720,14 @@ impl App {
                 && self.rescans.due()
                 && let Err(error) = self.rescan()
             {
-                // Without a reliable list keydock cannot know what is connected, so it stops
-                // blocking; the next keyboard change tries again. The policy and checkboxes stay,
-                // so the next good scan is not taken for a new connection.
-                self.found.built_in = 0;
-                // Forces the next scan to rebuild the menu.
-                self.found.keyboards.clear();
-                self.found.present.clear();
+                // Stops blocking; the next keyboard change tries again.
+                self.found.scan_failed();
+                self.rescans.stop();
                 self.refresh();
-                show_error(&format!(
-                    "keydock could not update the keyboard list: {error}"
-                ));
+                notify_error(
+                    &self.tray,
+                    &format!("keydock could not update the keyboard list: {error}"),
+                );
             }
             if self.blocker.as_ref().is_some_and(Blocker::stopped) {
                 // Dropping joins the finished thread. Its driver connection closed, which
@@ -1001,6 +1014,22 @@ mod tests {
         };
         policy.set_triggered(true);
         assert!(!policy.blocking());
+    }
+
+    #[test]
+    fn a_failed_scan_stops_the_block_but_keeps_what_was_connected() {
+        let mut found = Found {
+            keyboards: vec![keyboard(2, ITE)],
+            present: vec![present(ITE, true)],
+            checkboxes: HashMap::from([(MenuId::new("1"), "3434:0351".to_string())]),
+            external: vec!["3434:0351".into()],
+            built_in: interception::device_bit(2),
+        };
+        found.scan_failed();
+        assert_eq!(found.built_in, 0);
+        assert!(found.keyboards.is_empty() && found.present.is_empty());
+        assert_eq!(found.external, ["3434:0351"], "or Re-enable ends early");
+        assert_eq!(found.checkboxes.len(), 1, "or clicks do nothing");
     }
 
     #[test]
