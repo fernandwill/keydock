@@ -21,3 +21,18 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy
           cargo +stable test --locked
           cargo +stable clippy --locked --all-targets -- -D warnings
+
+  # The runner image changes over time, so this finds a broken release build before a tag does.
+  package:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the release zip
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked
+          bash scripts/package-release.sh test
