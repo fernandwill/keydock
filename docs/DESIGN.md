@@ -62,7 +62,8 @@ A user must never be left with no working keyboard.
 3. keydock sets the filter only on the built-in keyboards. A hung keydock (alive but not reading keys) can freeze only them; other keyboards never pass through keydock.
 4. While blocking, keydock passes the first key-up of each key through, so a key held down when the block starts is not left down in Windows. It drops later ones: Windows keeps one key state for all keyboards, so they would release a key held on the external keyboard.
 5. While Windows is locked, keydock blocks nothing (`WTSRegisterSessionNotification`). The sign-in screen has no tray menu, so a receiver whose keyboard has an empty battery would lock the user out.
-6. Tray menu items that work with the touchpad alone:
+6. Errors after startup never wait for a click: an open dialog would stop the message loop, which unblocks the keyboard.
+7. Tray menu items that work with the touchpad alone:
    - **Pause keydock**: the built-in keyboard stays enabled until the user chooses **Resume**, also through reconnects. Use when the external keyboard is unreliable.
    - **Re-enable until next connect**: the built-in keyboard is enabled now; keydock blocks it again the next time an allowlisted keyboard connects. The item is always enabled: muda disables items without graying them, so a disabled item would look clickable.
 
@@ -70,7 +71,7 @@ A user must never be left with no working keyboard.
 
 - Crates: `tray-icon` for the tray and menu, `windows` for Win32 calls.
 - Two tray icons: blocked (the keyboard with a red slash) and not blocked (the plain keyboard). Paused, suspended and inactive all use the plain icon; the tooltip names the exact state.
-- Toast notifications only for errors found at startup (missing DLL or driver, no built-in keyboard found). No toast for normal block and restore.
+- Toast notifications only for errors, for example a missing DLL or driver, no built-in keyboard found, or settings that could not be saved. No toast for normal block and restore.
 - A toast is a tray balloon (`Shell_NotifyIconW` with `NIF_INFO`), which Windows 10 and 11 show as a toast without an app ID or Start menu shortcut; a portable zip has neither. The balloon names tray-icon's private icon ID, so the `tray-icon` pin must stay exact. If the shell refuses the balloon, keydock shows the error in a dialog instead.
 
 ## Config

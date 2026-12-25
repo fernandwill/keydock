@@ -21,6 +21,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 use tray_icon::{
@@ -69,6 +70,7 @@ fn show_error(message: &str) {
 }
 
 /// Shows `message` as an error toast from the tray icon, or as a dialog if the shell refuses.
+/// Never waits for the user: the message loop must keep running to unblock the keyboard.
 fn notify_error(tray: &TrayIcon, message: &str) {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -82,7 +84,8 @@ fn notify_error(tray: &TrayIcon, message: &str) {
     copy_wide(&mut data.szInfo, message);
     // Fails if tray-icon ever changes its icon ID; the dialog keeps the error visible then.
     if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
-        show_error(message);
+        let message = message.to_string();
+        thread::spawn(move || show_error(&message));
     }
 }
 
@@ -288,15 +291,10 @@ struct Settings {
 }
 
 impl Settings {
-    fn save(&self) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        if let Err(error) = config::save(path, &self.config) {
-            show_error(&format!(
-                "keydock could not save its settings: {error}\nThe change applies until keydock \
-                 quits; the next change saves all settings again."
-            ));
+    fn save(&self) -> io::Result<()> {
+        match &self.path {
+            Some(path) => config::save(path, &self.config),
+            None => Ok(()),
         }
     }
 }
@@ -615,13 +613,14 @@ impl App {
         if *id == self.quit_id {
             return false;
         }
+        let mut save = false;
         if id == self.update.id() {
-            open_releases_page();
+            open_releases_page(&self.tray);
         } else if id == self.pause.id() {
             // muda has already toggled the check mark.
             self.policy.paused = self.pause.is_checked();
             self.settings.config.paused = self.policy.paused;
-            self.settings.save();
+            save = true;
         } else if id == self.reenable.id() {
             self.policy.suspended = true;
         } else if id == self.login.id() {
@@ -629,17 +628,30 @@ impl App {
             let on = self.login.is_checked();
             if let Err(error) = autostart::set(on) {
                 self.login.set_checked(!on);
-                show_error(&format!("keydock could not change Start at login: {error}"));
+                notify_error(
+                    &self.tray,
+                    &format!("keydock could not change Start at login: {error}"),
+                );
             }
         } else if let Some(vid_pid) = self.found.checkboxes.get(id) {
             let allowlist = &mut self.settings.config.allowlist;
             if !allowlist.remove(vid_pid) {
                 allowlist.insert(vid_pid.clone());
             }
-            self.settings.save();
+            save = true;
             self.policy.set_triggered(self.triggered());
         }
         self.refresh();
+        // After the refresh, so a slow disk does not delay an unblock.
+        if save && let Err(error) = self.settings.save() {
+            notify_error(
+                &self.tray,
+                &format!(
+                    "keydock could not save its settings: {error}\nThe change applies until \
+                     keydock quits; the next change saves all settings again."
+                ),
+            );
+        }
         true
     }
 
@@ -662,7 +674,10 @@ impl App {
             for result in update_results.try_iter() {
                 // The update notice is not worth stopping keydock for.
                 if let Err(error) = self.show_update(result) {
-                    show_error(&format!("keydock could not show the update check: {error}"));
+                    notify_error(
+                        &self.tray,
+                        &format!("keydock could not show the update check: {error}"),
+                    );
                 }
             }
             for id in clicks.try_iter() {
@@ -705,7 +720,8 @@ impl App {
                 // Dropping joins the finished thread. Its driver connection closed, which
                 // cleared the filters, so the built-in keyboard already works.
                 self.blocker = None;
-                show_error(
+                notify_error(
+                    &self.tray,
                     "keydock's input thread stopped, so the built-in keyboard is no longer \
                      blocked. Restart keydock to block it again.",
                 );
@@ -780,7 +796,7 @@ impl App {
     }
 }
 
-fn open_releases_page() {
+fn open_releases_page(tray: &TrayIcon) {
     let result = unsafe {
         ShellExecuteW(
             None,
@@ -792,7 +808,10 @@ fn open_releases_page() {
         )
     };
     if result.0 as isize <= SHELL_EXECUTE_MAX_ERROR {
-        show_error(&format!("keydock could not open {}", update::RELEASES_PAGE));
+        notify_error(
+            tray,
+            &format!("keydock could not open {}", update::RELEASES_PAGE),
+        );
     }
 }
 
