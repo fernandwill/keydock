@@ -15,7 +15,10 @@ trap 'rm -rf "$work"' EXIT
 curl -sSfL --retry 3 -o "$work/Interception.zip" "$interception_url"
 curl -sSfL --retry 3 -o "$work/GPL-3.0.txt" "$gpl_url"
 (cd "$work" && printf '%s  Interception.zip\n%s  GPL-3.0.txt\n' "$interception_sha256" "$gpl_sha256" | sha256sum -c -)
-unzip -q "$work/Interception.zip" -d "$work"
+# Windows' own bsdtar reads and writes zips. GitHub's runner has no unzip, and Windows PowerShell's
+# Compress-Archive writes backslash paths that break other unzip tools.
+bsdtar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+"$bsdtar" -x -f "$(cygpath -w "$work/Interception.zip")" -C "$(cygpath -w "$work")"
 
 stage="$work/keydock-$tag-x64"
 mkdir -p "$stage/licenses" dist
@@ -59,6 +62,5 @@ EOF
 
 zip_path="dist/keydock-$tag-x64.zip"
 rm -f "$zip_path"
-# Windows' own bsdtar: Windows PowerShell's Compress-Archive writes backslash paths that break other unzip tools.
-"$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -c -f "$(cygpath -w "$zip_path")" -C "$(cygpath -w "$work")" "keydock-$tag-x64"
+"$bsdtar" -a -c -f "$(cygpath -w "$zip_path")" -C "$(cygpath -w "$work")" "keydock-$tag-x64"
 echo "Built $zip_path"
