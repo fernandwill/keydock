@@ -25,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tray_icon::{
-    Icon, TrayIcon, TrayIconBuilder,
+    Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu},
 };
 use update::Outcome;
@@ -152,7 +152,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Err(error) => (Err(error), None),
     };
     let (menu, found, items) = build_menu(&notices, &keyboards, &settings.config)?;
-    let (tray, menu_events) = build_tray(&menu)?;
+    let (tray, menu_events, icon_presses) = build_tray(&menu)?;
     if let Err(error) = session::watch(HWND(tray.window_handle())) {
         notify_error(
             &tray,
@@ -201,7 +201,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let (results, update_results) = mpsc::channel();
     update::spawn_checker(results, move || wake(main_thread));
-    app.message_loop(&update_results, &menu_events)
+    app.message_loop(&update_results, &menu_events, &icon_presses)
 }
 
 /// Wakes the message loop. If the post is lost, the next message does the same job.
@@ -266,22 +266,35 @@ fn build_menu(
     Ok((menu, found, items))
 }
 
-/// Builds the tray icon; the receiver gets the ID of each clicked menu item.
-fn build_tray(menu: &Menu) -> Result<(TrayIcon, mpsc::Receiver<MenuId>), Box<dyn Error>> {
+type TrayParts = (TrayIcon, mpsc::Receiver<MenuId>, mpsc::Receiver<()>);
+
+/// Builds the tray icon; the first receiver gets the ID of each clicked menu item, the second one
+/// message per mouse press on the icon.
+fn build_tray(menu: &Menu) -> Result<TrayParts, Box<dyn Error>> {
     let (clicks, menu_events) = mpsc::channel();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         // The native menu dispatches its command on the message-loop thread, which drains this
         // channel right after. Sending fails only once the loop has ended.
         let _ = clicks.send(event.id);
     }));
-    // Without a handler, tray-icon queues pointer events that keydock never reads.
-    tray_icon::TrayIconEvent::set_event_handler(Some(|_| {}));
+    // Without a handler, tray-icon queues every pointer event.
+    let (presses, icon_presses) = mpsc::channel();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        if let TrayIconEvent::Click {
+            button_state: MouseButtonState::Down,
+            ..
+        } = event
+        {
+            // Fails only once the loop has ended.
+            let _ = presses.send(());
+        }
+    }));
     let tray = TrayIconBuilder::new()
         .with_tooltip(tooltip(Status::Inactive, None))
         .with_icon(keyboard_icon(false)?)
         .with_menu(Box::new(menu.clone()))
         .build()?;
-    Ok((tray, menu_events))
+    Ok((tray, menu_events, icon_presses))
 }
 
 struct Settings {
@@ -675,6 +688,7 @@ impl App {
         &mut self,
         update_results: &mpsc::Receiver<Outcome>,
         clicks: &mpsc::Receiver<MenuId>,
+        icon_presses: &mpsc::Receiver<()>,
     ) -> Result<(), Box<dyn Error>> {
         let mut message = MSG::default();
         loop {
@@ -700,6 +714,14 @@ impl App {
                 if !self.on_click(&id) {
                     return Ok(());
                 }
+            }
+            // Task Manager and Settings can switch the entry while keydock runs. The press comes
+            // before the release that opens the menu, so the menu shows the state read here. If
+            // the read fails, the last known state stays.
+            if icon_presses.try_iter().count() > 0
+                && let Ok(on) = autostart::enabled()
+            {
+                self.login.set_checked(on);
             }
             let mut changed = false;
             for change in self.changes.try_iter() {
