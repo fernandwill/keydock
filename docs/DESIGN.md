@@ -60,7 +60,7 @@ A user must never be left with no working keyboard.
 1. Reversible block: when keydock's process dies, the driver drops its filters. Verified on the development laptop: a keydock killed while blocking ended in about 0.2 s, and the built-in keyboard worked at once.
 2. keydock restores the built-in keyboard at every startup before it evaluates state. It clears only the built-in keyboards' filters, so it does not break another Interception tool.
 3. keydock sets the filter only on the built-in keyboards. A hung keydock (alive but not reading keys) can freeze only them; other keyboards never pass through keydock.
-4. While blocking, keydock passes key-up events through, so a key held down when the block starts is not left down in Windows.
+4. While blocking, keydock passes the first key-up of each key through, so a key held down when the block starts is not left down in Windows. It drops later ones: Windows keeps one key state for all keyboards, so they would release a key held on the external keyboard.
 5. While Windows is locked, keydock blocks nothing (`WTSRegisterSessionNotification`). The sign-in screen has no tray menu, so a receiver whose keyboard has an empty battery would lock the user out.
 6. Tray menu items that work with the touchpad alone:
    - **Pause keydock**: the built-in keyboard stays enabled until the user chooses **Resume**, also through reconnects. Use when the external keyboard is unreliable.

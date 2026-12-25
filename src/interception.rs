@@ -1,5 +1,6 @@
 use crate::session;
 use std::{
+    collections::HashSet,
     ffi::c_void,
     fmt,
     sync::{
@@ -311,6 +312,7 @@ impl Drop for Blocker {
 fn block_loop(driver: &Driver, built_in: Devices, requests: &Receiver<Request>) {
     driver.set_filter(built_in, FILTER_NONE);
     let mut blocked: Devices = 0;
+    let mut released = HashSet::new();
     loop {
         // With nothing filtered no key can arrive, so the thread sleeps until the next request.
         // While blocking it must poll: the driver's wait cannot be woken by a request.
@@ -326,6 +328,10 @@ fn block_loop(driver: &Driver, built_in: Devices, requests: &Receiver<Request>) 
                 continue;
             }
             Ok(Request::Block(devices)) => {
+                // Rescans send the same set again; only a new set starts a new block.
+                if devices != blocked {
+                    released.clear();
+                }
                 driver.set_filter(blocked & !devices, FILTER_NONE);
                 driver.set_filter(devices, FILTER_KEY_ALL);
                 blocked = devices;
@@ -344,17 +350,27 @@ fn block_loop(driver: &Driver, built_in: Devices, requests: &Receiver<Request>) 
             continue;
         };
         // The sign-in screen has no tray menu to unblock from, so a locked PC blocks nothing.
-        let blocked = if session::locked() { 0 } else { blocked };
-        if passes(blocked, device, stroke.state) {
+        let locked = session::locked();
+        if locked {
+            released.clear();
+        }
+        let blocked = if locked { 0 } else { blocked };
+        if passes(blocked, &mut released, device, &stroke) {
             driver.send(device, &stroke);
         }
     }
 }
 
-/// Key-ups pass, so a key held down when blocking starts is not left down in Windows.
-/// Keys queued before an unblock also pass.
-fn passes(blocked: Devices, device: i32, state: u16) -> bool {
-    blocked & device_bit(device) == 0 || state & KEY_UP != 0
+/// A key of a blocked device: device, scan code, and the state bits that tell extended keys apart.
+type Key = (i32, u16, u16);
+
+/// The first key-up of each key passes, so a key held down when blocking starts is not left down
+/// in Windows. Later ones do not: Windows keeps one key state for all keyboards, so they would
+/// release a key that the user holds on another keyboard. `released` holds the keys that passed.
+fn passes(blocked: Devices, released: &mut HashSet<Key>, device: i32, stroke: &KeyStroke) -> bool {
+    blocked & device_bit(device) == 0
+        || stroke.state & KEY_UP != 0
+            && released.insert((device, stroke.code, stroke.state & !KEY_UP))
 }
 
 /// Turns a REG_MULTI_SZ buffer of `bytes` length into its strings.
@@ -434,14 +450,26 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_device_passes_only_key_ups_including_extended_ones() {
+    fn a_blocked_device_passes_only_the_first_key_up_of_each_key() {
         const KEY_E0: u16 = 0x02;
-        let blocked = device_bit(2);
-        assert!(!passes(blocked, 2, 0));
-        assert!(!passes(blocked, 2, KEY_E0));
-        assert!(passes(blocked, 2, KEY_UP));
-        assert!(passes(blocked, 2, KEY_E0 | KEY_UP), "arrow key-up");
-        assert!(passes(blocked, 3, 0), "device not blocked");
+        const NUMPAD_8: u16 = 0x48;
+        let mut released = HashSet::new();
+        let mut passes = |device, state| {
+            let stroke = KeyStroke {
+                code: NUMPAD_8,
+                state,
+                information: 0,
+            };
+            passes(device_bit(2), &mut released, device, &stroke)
+        };
+        assert!(!passes(2, 0));
+        assert!(!passes(2, KEY_E0));
+        assert!(passes(2, KEY_UP));
+        assert!(passes(2, KEY_E0 | KEY_UP), "the up arrow is another key");
+        assert!(!passes(2, KEY_UP), "would release the other keyboard's key");
+        assert!(!passes(2, KEY_E0 | KEY_UP));
+        assert!(passes(3, 0), "device not blocked");
+        assert!(passes(3, KEY_UP) && passes(3, KEY_UP));
     }
 
     #[test]
