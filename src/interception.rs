@@ -1,3 +1,4 @@
+use crate::session;
 use std::{
     ffi::c_void,
     fmt,
@@ -342,6 +343,8 @@ fn block_loop(driver: &Driver, built_in: Devices, requests: &Receiver<Request>) 
         let Some(stroke) = driver.receive(device) else {
             continue;
         };
+        // The sign-in screen has no tray menu to unblock from, so a locked PC blocks nothing.
+        let blocked = if session::locked() { 0 } else { blocked };
         if passes(blocked, device, stroke.state) {
             driver.send(device, &stroke);
         }

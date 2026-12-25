@@ -7,6 +7,7 @@ mod autostart;
 mod config;
 mod devices;
 mod interception;
+mod session;
 mod update;
 
 use config::Config;
@@ -149,6 +150,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     let (menu, found, items) = build_menu(&notices, &keyboards, &settings.config)?;
     let (tray, menu_events) = build_tray(&menu)?;
+    if let Err(error) = session::watch(HWND(tray.window_handle())) {
+        notify_error(
+            &tray,
+            &format!(
+                "keydock cannot see when Windows locks ({}), so the built-in keyboard can stay \
+                 blocked at the sign-in screen.",
+                error.message()
+            ),
+        );
+    }
     if let Some(message) = startup_error(&keyboards, &found) {
         notify_error(&tray, &message);
     }

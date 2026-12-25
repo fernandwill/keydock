@@ -61,7 +61,8 @@ A user must never be left with no working keyboard.
 2. keydock restores the built-in keyboard at every startup before it evaluates state. It clears only the built-in keyboards' filters, so it does not break another Interception tool.
 3. keydock sets the filter only on the built-in keyboards. A hung keydock (alive but not reading keys) can freeze only them; other keyboards never pass through keydock.
 4. While blocking, keydock passes key-up events through, so a key held down when the block starts is not left down in Windows.
-5. Tray menu items that work with the touchpad alone:
+5. While Windows is locked, keydock blocks nothing (`WTSRegisterSessionNotification`). The sign-in screen has no tray menu, so a receiver whose keyboard has an empty battery would lock the user out.
+6. Tray menu items that work with the touchpad alone:
    - **Pause keydock**: the built-in keyboard stays enabled until the user chooses **Resume**, also through reconnects. Use when the external keyboard is unreliable.
    - **Re-enable until next connect**: the built-in keyboard is enabled now; keydock blocks it again the next time an allowlisted keyboard connects. The item is always enabled: muda disables items without graying them, so a disabled item would look clickable.
 
