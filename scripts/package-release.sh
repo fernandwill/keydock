@@ -25,6 +25,20 @@ cp "$work/Interception/library/x64/interception.dll" "$stage/"
 cp "$work/Interception/command line installer/install-interception.exe" "$stage/"
 cp "$work/Interception/licenses/non-commercial-usage/LGPL 3.0.txt" "$stage/licenses/Interception-LGPL-3.0.txt"
 cp "$work/GPL-3.0.txt" "$stage/licenses/GPL-3.0.txt"
+cp "$(cygpath -u "$(rustc --print sysroot)")/share/doc/rust/COPYRIGHT-library.html" "$stage/licenses/Rust-standard-library.html"
+# keydock.exe contains these libraries, and their licenses must go with every copy. Proc macros only run at build time.
+crates=$(cygpath -u "${CARGO_HOME:-$HOME/.cargo}")/registry/src
+cargo tree --locked -e normal,no-proc-macro --target x86_64-pc-windows-msvc --prefix none --no-dedupe --format '{p}' |
+  sort -u | while read -r name version _; do
+    [ "$name" != keydock ] || continue
+    texts=$(find "$crates"/*/"$name-${version#v}" -maxdepth 1 -type f -iname 'license*' | sort)
+    [ -n "$texts" ] || { echo "No license text for $name $version" >&2; exit 1; }
+    while read -r text; do
+      printf '==== %s %s: %s ====\n\n' "$name" "$version" "$(basename "$text")"
+      cat "$text"
+      printf '\n'
+    done <<< "$texts"
+  done > "$stage/licenses/THIRD-PARTY.txt"
 cat > "$stage/NOTICE.txt" <<'EOF'
 keydock bundles Interception 1.0.1 by Francisco Lopes (https://github.com/oblitum/Interception)
 under its non-commercial license:
@@ -34,6 +48,9 @@ under its non-commercial license:
   with another build of the same library.
 - install-interception.exe and the driver it installs are free for non-commercial use only.
   Commercial use needs a license from the author.
+
+keydock.exe contains Rust libraries under their own licenses: licenses/THIRD-PARTY.txt and
+licenses/Rust-standard-library.html.
 
 Install the driver once: open a terminal as administrator in this folder, run
     install-interception.exe /install

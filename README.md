@@ -35,7 +35,7 @@ Quit any running keydock first. The check holds a lock that keydock cannot open,
 
 keydock reads the keyboard list and blocks keys through the Interception driver. It loads `interception.dll` only from its own folder. For `cargo run`, copy the x64 `interception.dll` (from the release zip, or `library/x64` in Interception's `Interception.zip`) to `target\debug\`. The [v1 design](docs/DESIGN.md) uses the [Interception](https://github.com/oblitum/Interception) driver by Francisco Lopes. Its driver and installer are free for non-commercial use only, and its user-mode library is LGPL 3.0. Commercial use needs a license from the author.
 
-The release zip bundles Interception 1.0.1: `interception.dll`, `install-interception.exe`, and the LGPL and GPL texts. To install the driver, open a terminal as administrator in the unzipped folder, run `install-interception.exe /install`, and restart Windows. To remove it, run `install-interception.exe /uninstall` and restart. The repository itself contains no Interception files.
+The release zip bundles Interception 1.0.1: `interception.dll`, `install-interception.exe`, and the LGPL and GPL texts. `licenses/THIRD-PARTY.txt` in the zip holds the license texts of the Rust libraries inside `keydock.exe`. To install the driver, open a terminal as administrator in the unzipped folder, run `install-interception.exe /install`, and restart Windows. To remove it, run `install-interception.exe /uninstall` and restart. The repository itself contains no Interception files.
 
 ## License
 
