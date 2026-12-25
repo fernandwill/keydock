@@ -475,7 +475,7 @@ impl Rescans {
     fn start(&mut self) {
         self.until = Some(Instant::now() + RESCAN_WINDOW);
         if self.timer == 0 {
-            // If this fails, only the scan right at each report happens.
+            // If this fails, the message loop scans right at each report instead.
             self.timer = unsafe { SetTimer(None, 0, RESCAN_INTERVAL_MS, None) };
         }
     }
@@ -716,7 +716,10 @@ impl App {
                 self.rescans.start();
             }
             let tick = message.message == WM_TIMER && message.wParam.0 == self.rescans.timer;
-            if (changed || tick)
+            // Not right at a report: a scan rebuilds the checkboxes, which would lose a click that
+            // is still in the queue. Windows delivers timer ticks after all other messages.
+            let scan = tick || (changed && self.rescans.timer == 0);
+            if scan
                 && self.rescans.due()
                 && let Err(error) = self.rescan()
             {
