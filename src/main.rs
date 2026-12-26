@@ -422,6 +422,38 @@ fn disabled(text: &str) -> MenuItem {
     MenuItem::new(interception::menu_text(text), false, None)
 }
 
+/// Adds the checkbox that puts `vid_pid` on the allowlist or takes it off.
+fn append_checkbox(
+    submenu: &Submenu,
+    found: &mut Found,
+    config: &Config,
+    vid_pid: &str,
+    label: &str,
+) -> Result<(), Box<dyn Error>> {
+    let checked = config.allowlist.contains(vid_pid);
+    let item = CheckMenuItem::new(interception::menu_text(label), true, checked, None);
+    submenu.append(&item)?;
+    found
+        .checkboxes
+        .insert(item.id().clone(), vid_pid.to_string());
+    Ok(())
+}
+
+/// Lists the checked keyboards that are not connected, so the user can uncheck them.
+fn append_unplugged(
+    submenu: &Submenu,
+    found: &mut Found,
+    config: &Config,
+) -> Result<(), Box<dyn Error>> {
+    for vid_pid in &config.allowlist {
+        if !found.external.contains(vid_pid) && !found.no_slot.contains(vid_pid) {
+            let label = format!("{vid_pid} (not connected)");
+            append_checkbox(submenu, found, config, vid_pid, &label)?;
+        }
+    }
+    Ok(())
+}
+
 /// Lists the keyboards in `submenu`: built-in ones disabled, one checkbox per external VID:PID.
 fn fill_keyboards(
     submenu: &Submenu,
@@ -455,10 +487,7 @@ fn fill_keyboards(
                 label,
                 slot,
             } => {
-                let checked = config.allowlist.contains(&vid_pid);
-                let item = CheckMenuItem::new(interception::menu_text(&label), true, checked, None);
-                submenu.append(&item)?;
-                found.checkboxes.insert(item.id().clone(), vid_pid.clone());
+                append_checkbox(submenu, &mut found, config, &vid_pid, &label)?;
                 if slot {
                     found.external.push(vid_pid);
                 } else {
@@ -472,6 +501,9 @@ fn fill_keyboards(
             }
             Entry::Other(id) => submenu.append(&disabled(&id))?,
         }
+    }
+    if present.is_ok() {
+        append_unplugged(submenu, &mut found, config)?;
     }
     if found.built_in == 0 {
         submenu.append(&disabled("No blockable built-in keyboard found"))?;
@@ -1270,6 +1302,39 @@ mod tests {
         let present = Ok(vec![present(ITE, true), keychron]);
         let submenu = Submenu::new("Keyboards", true);
         fill_keyboards(&submenu, &driver, &present, &Config::default()).unwrap()
+    }
+
+    #[test]
+    fn a_checked_keyboard_that_is_not_connected_stays_listed_so_it_can_be_unchecked() {
+        let config = Config {
+            allowlist: allowlist(&["046D:C547", "3434:0351"]),
+            ..Config::default()
+        };
+        let driver = [keyboard(2, ITE), keyboard(3, KEYCHRON)];
+        let keychron = Present {
+            name: Some("Keychron V5".into()),
+            ..present(KEYCHRON, false)
+        };
+        let checked = |list: windows::core::Result<Vec<Present>>| {
+            let submenu = Submenu::new("Keyboards", true);
+            let found = fill_keyboards(&submenu, &driver, &list, &config).unwrap();
+            let items = submenu.items();
+            let boxes = items.iter().filter_map(|item| item.as_check_menuitem());
+            let texts: Vec<String> = boxes.filter(|b| b.is_checked()).map(|b| b.text()).collect();
+            (texts, found)
+        };
+        let (texts, found) = checked(Ok(vec![present(ITE, true), keychron]));
+        assert_eq!(
+            texts,
+            ["Keychron V5 (3434:0351)", "046D:C547 (not connected)"]
+        );
+        assert!(found.checkboxes.values().any(|id| id == "046D:C547"));
+        assert_eq!(found.external, ["3434:0351"], "or it would trigger a block");
+        let (texts, _) = checked(Err(ERROR_ACCESS_DENIED.into()));
+        assert!(
+            texts.is_empty(),
+            "nobody knows what is connected: {texts:?}"
+        );
     }
 
     #[test]
