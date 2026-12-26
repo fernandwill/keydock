@@ -71,7 +71,7 @@ A user must never be left with no working keyboard.
 ## UI
 
 - Crates: `tray-icon` for the tray and menu, `windows` for Win32 calls.
-- Two tray icons: blocked (the keyboard with a red slash) and not blocked (the plain keyboard). Paused, suspended and inactive all use the plain icon; the tooltip names the exact state.
+- Two tray icons: blocked (the keyboard with a red slash) and not blocked (the plain keyboard). Paused, suspended and inactive all use the plain icon; the tooltip names the exact state. It also names the keyboard that triggers the block, or says why keydock is inactive: no keyboard checked, no checked keyboard connected, or no Interception slot. A tooltip holds 127 UTF-16 units, so keydock cuts long keyboard names there.
 - Toast notifications only for errors, for example a missing DLL or driver, no built-in keyboard found, or settings that could not be saved. No toast for normal block and restore.
 - A toast is a tray balloon (`Shell_NotifyIconW` with `NIF_INFO`), which Windows 10 and 11 show as a toast without an app ID or Start menu shortcut; a portable zip has neither. The balloon names tray-icon's private icon ID, so the `tray-icon` pin must stay exact. If the shell refuses the balloon, keydock shows the error in a dialog instead.
 

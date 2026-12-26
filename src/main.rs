@@ -15,7 +15,7 @@ use devices::{Change, KeyboardWatch, Present};
 use interception::{Blocker, Devices, Driver, Keyboard, ScanError};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     error::Error,
     io,
     path::PathBuf,
@@ -56,6 +56,9 @@ const RESCAN_WINDOW: Duration = Duration::from_secs(5);
 const SHELL_EXECUTE_MAX_ERROR: isize = 32;
 // tray-icon 0.26.1 gives its only icon this private shell ID (see tests/tray_quit.py).
 const TRAY_ICON_ID: u32 = 2;
+// A tooltip holds 127 UTF-16 units and a reported name up to 248. This leaves room for the state and
+// the update note, also if every character takes two units.
+const TOOLTIP_NAME_CHARS: usize = 24;
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
@@ -194,7 +197,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         settings,
         blocker,
     };
-    app.policy.set_triggered(app.triggered());
+    app.policy.set_triggered(app.trigger().is_some());
     // The driver's list may still lack a keyboard plugged in just before startup.
     app.rescans.start();
     app.refresh();
@@ -347,6 +350,8 @@ struct Found {
     checkboxes: HashMap<MenuId, String>,
     /// VID:PID of each connected keyboard that has a driver slot, so it can trigger the block.
     external: Vec<String>,
+    /// VID:PID of each connected keyboard without a driver slot.
+    no_slot: Vec<String>,
     built_in: Devices,
 }
 
@@ -359,6 +364,26 @@ impl Found {
         // Forces the next scan to rebuild the menu.
         self.keyboards.clear();
         self.present.clear();
+    }
+
+    /// The name that a connected keyboard reports, or its VID:PID.
+    fn name<'a>(&'a self, vid_pid: &'a str) -> &'a str {
+        self.present
+            .iter()
+            .find(|keyboard| interception::vid_pid(&keyboard.id).as_deref() == Some(vid_pid))
+            .and_then(|keyboard| keyboard.name.as_deref())
+            .unwrap_or(vid_pid)
+    }
+
+    /// Why keydock blocks nothing although it could.
+    fn inactive_reason(&self, allowlist: &BTreeSet<String>) -> Status<'_> {
+        if allowlist.is_empty() {
+            return Status::NoneChecked;
+        }
+        match self.no_slot.iter().find(|id| allowlist.contains(*id)) {
+            Some(vid_pid) => Status::NoSlot(self.name(vid_pid)),
+            None => Status::NotConnected,
+        }
     }
 }
 
@@ -411,6 +436,7 @@ fn fill_keyboards(
                         "{vid_pid}: no Interception slot yet; if this stays, restart Windows"
                     );
                     submenu.append(&disabled(&text))?;
+                    found.no_slot.push(vid_pid);
                 }
             }
             Entry::Other(id) => submenu.append(&disabled(&id))?,
@@ -559,24 +585,44 @@ impl Policy {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Status {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Status<'a> {
+    /// keydock cannot block: no driver, no blockable built-in keyboard, or a failed scan.
     Inactive,
-    Blocking,
+    NoneChecked,
+    NotConnected,
+    /// The name of a checked keyboard that has no driver slot.
+    NoSlot(&'a str),
+    /// The name of the keyboard that triggers the block.
+    Blocking(&'a str),
     Paused,
     Suspended,
 }
 
 fn tooltip(status: Status, update_note: Option<&str>) -> String {
+    let short = |name: &str| name.chars().take(TOOLTIP_NAME_CHARS).collect::<String>();
     let text = match status {
-        Status::Inactive => "keydock: inactive",
-        Status::Blocking => "keydock: blocking the built-in keyboard",
-        Status::Paused => "keydock: paused",
-        Status::Suspended => "keydock: built-in keyboard on until the next connect",
+        Status::Inactive => "keydock: inactive".into(),
+        Status::NoneChecked => "keydock: inactive, no keyboard checked in the menu".into(),
+        Status::NotConnected => "keydock: inactive, no checked keyboard connected".into(),
+        Status::NoSlot(name) => {
+            format!(
+                "keydock: inactive, no Interception slot for {}",
+                short(name)
+            )
+        }
+        Status::Blocking(name) => {
+            format!(
+                "keydock: blocking the built-in keyboard for {}",
+                short(name)
+            )
+        }
+        Status::Paused => "keydock: paused".into(),
+        Status::Suspended => "keydock: built-in keyboard on until the next connect".into(),
     };
     match update_note {
         Some(note) => format!("{text} ({note})"),
-        None => text.to_string(),
+        None => text,
     }
 }
 
@@ -606,22 +652,28 @@ struct App {
 }
 
 impl App {
-    fn triggered(&self) -> bool {
+    /// The VID:PID of the first connected keyboard that triggers the block.
+    fn trigger(&self) -> Option<&String> {
         let allowlist = &self.settings.config.allowlist;
         self.found
             .external
             .iter()
-            .any(|vid_pid| allowlist.contains(vid_pid))
+            .find(|vid_pid| allowlist.contains(*vid_pid))
     }
 
-    fn status(&self) -> Status {
+    fn status(&self) -> Status<'_> {
         let can_block = self.blocker.is_some() && self.found.built_in != 0;
         if self.policy.paused {
             Status::Paused
-        } else if can_block && self.policy.blocking() {
-            Status::Blocking
+        } else if can_block
+            && self.policy.blocking()
+            && let Some(vid_pid) = self.trigger()
+        {
+            Status::Blocking(self.found.name(vid_pid))
         } else if self.policy.suspended && self.policy.triggered {
             Status::Suspended
+        } else if can_block {
+            self.found.inactive_reason(&self.settings.config.allowlist)
         } else {
             Status::Inactive
         }
@@ -630,7 +682,7 @@ impl App {
     /// Applies the current state: the block first, then the icon and tooltip.
     fn refresh(&self) {
         let status = self.status();
-        let blocking = status == Status::Blocking;
+        let blocking = matches!(status, Status::Blocking(_));
         if let Some(blocker) = &self.blocker {
             blocker.block(if blocking { self.found.built_in } else { 0 });
         }
@@ -682,7 +734,7 @@ impl App {
                 allowlist.insert(vid_pid.clone());
             }
             save = true;
-            self.policy.set_triggered(self.triggered());
+            self.policy.set_triggered(self.trigger().is_some());
         }
         self.refresh();
         // After the refresh, so a slow disk does not delay an unblock.
@@ -806,7 +858,7 @@ impl App {
             while submenu.remove_at(0).is_some() {}
             let found = fill_keyboards(submenu, &keyboards, &Ok(present), &self.settings.config)?;
             self.found = found;
-            self.policy.set_triggered(self.triggered());
+            self.policy.set_triggered(self.trigger().is_some());
         }
         // Also applies an arrival that ended a suspension.
         self.refresh();
@@ -1088,6 +1140,7 @@ mod tests {
             present: vec![present(ITE, true)],
             checkboxes: HashMap::from([(MenuId::new("1"), "3434:0351".to_string())]),
             external: vec!["3434:0351".into()],
+            no_slot: Vec::new(),
             built_in: interception::device_bit(2),
         };
         found.scan_failed();
@@ -1131,9 +1184,65 @@ mod tests {
     #[test]
     fn tooltip_adds_the_update_note() {
         assert_eq!(
-            tooltip(Status::Blocking, Some("update v0.2.0 available")),
-            "keydock: blocking the built-in keyboard (update v0.2.0 available)"
+            tooltip(
+                Status::Blocking("Keychron V5"),
+                Some("update v0.2.0 available")
+            ),
+            "keydock: blocking the built-in keyboard for Keychron V5 (update v0.2.0 available)"
         );
         assert_eq!(tooltip(Status::Paused, None), "keydock: paused");
+    }
+
+    #[test]
+    fn a_long_keyboard_name_leaves_room_for_the_update_note() {
+        const TOOLTIP_UNITS: usize = 127;
+        // The longest name a USB keyboard can report, in characters of two UTF-16 units.
+        let name = "\u{1F600}".repeat(63);
+        for status in [Status::Blocking(&name), Status::NoSlot(&name)] {
+            let text = tooltip(status, Some("update v10.10.10 available"));
+            let units = text.encode_utf16().count();
+            assert!(units <= TOOLTIP_UNITS, "{units} units: {text}");
+        }
+    }
+
+    fn allowlist(vid_pids: &[&str]) -> BTreeSet<String> {
+        vid_pids.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// A scan that found the built-in keyboard and a Keychron V5.
+    fn scan(keychron_has_slot: bool) -> Found {
+        let mut driver = vec![keyboard(2, ITE)];
+        if keychron_has_slot {
+            driver.push(keyboard(3, KEYCHRON));
+        }
+        let keychron = Present {
+            name: Some("Keychron V5".into()),
+            ..present(KEYCHRON, false)
+        };
+        let present = Ok(vec![present(ITE, true), keychron]);
+        let submenu = Submenu::new("Keyboards", true);
+        fill_keyboards(&submenu, &driver, &present, &Config::default()).unwrap()
+    }
+
+    #[test]
+    fn a_keyboard_goes_by_its_reported_name_or_else_its_vid_pid() {
+        let found = scan(true);
+        assert_eq!(found.name("3434:0351"), "Keychron V5");
+        assert_eq!(found.name("046D:C547"), "046D:C547");
+    }
+
+    #[test]
+    fn the_inactive_reason_tells_unchecked_unplugged_and_slotless_apart() {
+        let found = scan(false);
+        assert_eq!(found.inactive_reason(&allowlist(&[])), Status::NoneChecked);
+        assert_eq!(
+            found.inactive_reason(&allowlist(&["046D:C547"])),
+            Status::NotConnected,
+            "the keyboard without a slot is not checked"
+        );
+        assert_eq!(
+            found.inactive_reason(&allowlist(&["046D:C547", "3434:0351"])),
+            Status::NoSlot("Keychron V5")
+        );
     }
 }
