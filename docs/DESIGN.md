@@ -49,6 +49,7 @@ If the driver is missing at startup, keydock stays inactive and shows an error t
 - keydock listens for keyboard arrival and removal (`CM_Register_Notification` with `GUID_DEVINTERFACE_KEYBOARD`).
 - Windows' device list (SetupAPI) decides which keyboards are present. The driver's list only supplies the device numbers to block: it lags arrivals and removals, and it stops listing new keyboards once its slots run out.
 - The driver drops all input from a keyboard without a slot. So an allowlisted keyboard triggers the block only if every one of its interfaces has a slot; otherwise the menu says so and the built-in keyboard stays on. Without this rule, a keyboard without a slot locked the user out (seen on the development laptop).
+- If an allowlisted keyboard still has no slot when the rescans below end, keydock shows one error toast that says to restart Windows. It waits that long because the driver's lag looks the same. The toast comes again only after the keyboard got a slot or left.
 - At startup and after each report keydock scans again every 250 ms for 5 s, because the driver's list lags the report (under 2 s on the development laptop).
 - An arrival report for an allowlisted keyboard ends **Re-enable until next connect**, even if no scan saw the keyboard leave.
 - If a rescan fails, keydock stops blocking until the next keyboard change.
@@ -72,7 +73,7 @@ A user must never be left with no working keyboard.
 
 - Crates: `tray-icon` for the tray and menu, `windows` for Win32 calls.
 - Two tray icons: blocked (the keyboard with a red slash) and not blocked (the plain keyboard). Paused, suspended and inactive all use the plain icon; the tooltip names the exact state. It also names the keyboard that triggers the block, or says why keydock is inactive: no keyboard checked, no checked keyboard connected, or no Interception slot. A tooltip holds 127 UTF-16 units, so keydock cuts long keyboard names there.
-- Toast notifications only for errors, for example a missing DLL or driver, no built-in keyboard found, or settings that could not be saved. No toast for normal block and restore.
+- Toast notifications only for errors, for example a missing DLL or driver, no built-in keyboard found, no Interception slot for an allowlisted keyboard, or settings that could not be saved. No toast for normal block and restore.
 - A toast is a tray balloon (`Shell_NotifyIconW` with `NIF_INFO`), which Windows 10 and 11 show as a toast without an app ID or Start menu shortcut; a portable zip has neither. The balloon names tray-icon's private icon ID, so the `tray-icon` pin must stay exact. If the shell refuses the balloon, keydock shows the error in a dialog instead.
 
 ## Config

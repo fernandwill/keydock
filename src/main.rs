@@ -192,6 +192,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         keyboards_menu: items.keyboards,
         changes,
         rescans: Rescans::default(),
+        slot_warned: Vec::new(),
         _watch: watch,
         found,
         settings,
@@ -384,6 +385,28 @@ impl Found {
             Some(vid_pid) => Status::NoSlot(self.name(vid_pid)),
             None => Status::NotConnected,
         }
+    }
+
+    /// The toast text if a checked keyboard has no slot. `warned` keeps the keyboards of the last
+    /// call, so each one is reported once until it gets a slot or leaves.
+    fn slot_warning(
+        &self,
+        allowlist: &BTreeSet<String>,
+        warned: &mut Vec<String>,
+    ) -> Option<String> {
+        let mut stuck = self.no_slot.clone();
+        stuck.retain(|vid_pid| allowlist.contains(vid_pid));
+        let new = stuck.iter().any(|vid_pid| !warned.contains(vid_pid));
+        *warned = stuck;
+        if !new {
+            return None;
+        }
+        let names: Vec<&str> = warned.iter().map(|vid_pid| self.name(vid_pid)).collect();
+        Some(format!(
+            "No Interception slot for {}. A keyboard without a slot may type nothing and cannot \
+             start the block. Restart Windows to get the slots back.",
+            names.join(", ")
+        ))
     }
 }
 
@@ -643,6 +666,8 @@ struct App {
     keyboards_menu: Option<Submenu>,
     changes: mpsc::Receiver<Change>,
     rescans: Rescans,
+    /// VID:PID of the checked keyboards without a slot at the last warning check.
+    slot_warned: Vec<String>,
     _watch: Option<KeyboardWatch>,
     found: Found,
     settings: Settings,
@@ -862,6 +887,14 @@ impl App {
         }
         // Also applies an arrival that ended a suspension.
         self.refresh();
+        // Only after the rescan window: until then a missing slot is often the driver's lag.
+        if self.rescans.until.is_none()
+            && let Some(message) = self
+                .found
+                .slot_warning(&self.settings.config.allowlist, &mut self.slot_warned)
+        {
+            notify_error(&self.tray, &message);
+        }
         Ok(())
     }
 
@@ -1244,5 +1277,18 @@ mod tests {
             found.inactive_reason(&allowlist(&["046D:C547", "3434:0351"])),
             Status::NoSlot("Keychron V5")
         );
+    }
+
+    #[test]
+    fn a_checked_keyboard_without_a_slot_is_reported_once_until_that_changes() {
+        let checked = allowlist(&["3434:0351"]);
+        let mut warned = Vec::new();
+        assert_eq!(scan(false).slot_warning(&allowlist(&[]), &mut warned), None);
+        let message = scan(false).slot_warning(&checked, &mut warned).unwrap();
+        assert!(message.contains("Keychron V5"), "{message}");
+        assert!(message.contains("Restart Windows"), "{message}");
+        assert_eq!(scan(false).slot_warning(&checked, &mut warned), None);
+        assert_eq!(scan(true).slot_warning(&checked, &mut warned), None);
+        assert!(scan(false).slot_warning(&checked, &mut warned).is_some());
     }
 }
