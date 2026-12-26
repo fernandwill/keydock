@@ -171,8 +171,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     // Spawned before the first refresh: the thread clears any filter left on the built-in
     // keyboard before it reads the first device set.
-    let blocker =
-        driver.map(|driver| Blocker::spawn(driver, found.built_in, move || wake(main_thread)));
+    let (chord_sender, chords) = mpsc::channel();
+    let blocker = driver.map(|driver| {
+        let unblocked = move || {
+            // Fails only once the message loop has ended.
+            let _ = chord_sender.send(());
+            wake(main_thread);
+        };
+        Blocker::spawn(driver, found.built_in, unblocked, move || wake(main_thread))
+    });
     let mut app = App {
         policy: Policy {
             paused: settings.config.paused,
@@ -190,6 +197,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         icon_blocking: Cell::new(false),
         tray_stale: Cell::new(false),
         keyboards_menu: items.keyboards,
+        chords,
         changes,
         rescans: Rescans::default(),
         slot_warned: Vec::new(),
@@ -664,6 +672,8 @@ struct App {
     /// The last tray update failed, so the tray may show an old state.
     tray_stale: Cell<bool>,
     keyboards_menu: Option<Submenu>,
+    /// One message each time Ctrl+Alt+K on the built-in keyboard ended the block.
+    chords: mpsc::Receiver<()>,
     changes: mpsc::Receiver<Change>,
     rescans: Rescans,
     /// VID:PID of the checked keyboards without a slot at the last warning check.
@@ -800,6 +810,11 @@ impl App {
                         &format!("keydock could not show the update check: {error}"),
                     );
                 }
+            }
+            // Before the clicks and keyboard changes: a newer one of those may block again.
+            if self.chords.try_iter().count() > 0 {
+                self.policy.suspended = true;
+                self.refresh();
             }
             for id in clicks.try_iter() {
                 if !self.on_click(&id) {

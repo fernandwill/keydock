@@ -68,6 +68,11 @@ A user must never be left with no working keyboard.
 7. Tray menu items that work with the touchpad alone:
    - **Pause keydock**: the built-in keyboard stays enabled until the user chooses **Resume**, also through reconnects. Use when the external keyboard is unreliable.
    - **Re-enable until next connect**: the built-in keyboard is enabled now; keydock blocks it again the next time an allowlisted keyboard connects. The item is always enabled: muda disables items without graying them, so a disabled item would look clickable.
+8. Ctrl+Alt+K on the blocked keyboard does the same as **Re-enable until next connect**, for a user whose external keyboard has an empty battery and who cannot use the touchpad.
+   - A chord, not one held key: an external keyboard that rests on the laptop can hold keys down.
+   - The release of K completes it, because a K that is still down would repeat into Windows.
+   - The input thread clears the filter itself, so the chord works while the tray menu is open or the main thread hangs.
+   - The driver reports scan codes, so K is the key at K's place on a QWERTY keyboard.
 
 ## UI
 

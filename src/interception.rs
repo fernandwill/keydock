@@ -27,6 +27,11 @@ const HARDWARE_ID_UNITS: usize = 512;
 const FILTER_NONE: u16 = 0x0000;
 const FILTER_KEY_ALL: u16 = 0xFFFF;
 const KEY_UP: u16 = 0x01;
+// Scan codes. The left and right Ctrl share one, and so do the left and right Alt. K is the key at
+// K's place on a QWERTY keyboard.
+const SCAN_CTRL: u16 = 0x1D;
+const SCAN_ALT: u16 = 0x38;
+const SCAN_K: u16 = 0x25;
 // Ample for a scan, which takes a few milliseconds plus at most one wait of POLL_MS.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(2);
 // While blocking, how long the input thread waits for a key before it checks for a new device set.
@@ -254,16 +259,18 @@ pub struct Blocker {
 
 impl Blocker {
     /// First clears any filter left on `built_in`, so keydock always starts with it working.
-    /// `stopped` runs when the thread ends, also after a panic.
+    /// `unblocked` runs after Ctrl+Alt+K on a blocked keyboard ended the block. `stopped` runs when
+    /// the thread ends, also after a panic.
     pub fn spawn(
         driver: Driver,
         built_in: Devices,
+        unblocked: impl Fn() + std::marker::Send + 'static,
         stopped: impl Fn() + std::marker::Send + 'static,
     ) -> Self {
         let (sender, requests) = mpsc::channel();
         let thread = thread::spawn(move || {
             let _stopped = OnDrop(stopped);
-            block_loop(&driver, built_in, &requests);
+            block_loop(&driver, built_in, &requests, unblocked);
         });
         Self {
             requests: Some(sender),
@@ -309,10 +316,15 @@ impl Drop for Blocker {
     }
 }
 
-fn block_loop(driver: &Driver, built_in: Devices, requests: &Receiver<Request>) {
+fn block_loop(
+    driver: &Driver,
+    built_in: Devices,
+    requests: &Receiver<Request>,
+    unblocked: impl Fn(),
+) {
     driver.set_filter(built_in, FILTER_NONE);
     let mut blocked: Devices = 0;
-    let mut released = HashSet::new();
+    let mut keys = Keys::default();
     loop {
         // With nothing filtered no key can arrive, so the thread sleeps until the next request.
         // While blocking it must poll: the driver's wait cannot be woken by a request.
@@ -330,7 +342,7 @@ fn block_loop(driver: &Driver, built_in: Devices, requests: &Receiver<Request>) 
             Ok(Request::Block(devices)) => {
                 // Rescans send the same set again; only a new set starts a new block.
                 if devices != blocked {
-                    released.clear();
+                    keys = Keys::default();
                 }
                 driver.set_filter(blocked & !devices, FILTER_NONE);
                 driver.set_filter(devices, FILTER_KEY_ALL);
@@ -350,14 +362,47 @@ fn block_loop(driver: &Driver, built_in: Devices, requests: &Receiver<Request>) 
             continue;
         };
         // The sign-in screen has no tray menu to unblock from, so a locked PC blocks nothing.
-        let locked = session::locked();
-        if locked {
-            released.clear();
+        if session::locked() {
+            keys = Keys::default();
+            driver.send(device, &stroke);
+            continue;
         }
-        let blocked = if locked { 0 } else { blocked };
-        if passes(blocked, &mut released, device, &stroke) {
+        if passes(blocked, &mut keys.released, device, &stroke) {
             driver.send(device, &stroke);
         }
+        if keys.unblock_chord(&stroke) {
+            // Here and not on the main thread, which does not answer while the tray menu is open.
+            driver.set_filter(blocked, FILTER_NONE);
+            blocked = 0;
+            unblocked();
+        }
+    }
+}
+
+/// What the input thread remembers about the keys of the current block.
+#[derive(Default)]
+struct Keys {
+    /// The keys whose first key-up passed.
+    released: HashSet<Key>,
+    ctrl: bool,
+    alt: bool,
+    /// K went down while Ctrl and Alt were down.
+    armed: bool,
+}
+
+impl Keys {
+    /// Whether `stroke` completes Ctrl+Alt+K. The release of K completes it: a K that is still down
+    /// would repeat into Windows once the keyboard is unblocked.
+    fn unblock_chord(&mut self, stroke: &KeyStroke) -> bool {
+        let down = stroke.state & KEY_UP == 0;
+        match stroke.code {
+            SCAN_CTRL => self.ctrl = down,
+            SCAN_ALT => self.alt = down,
+            SCAN_K if down => self.armed |= self.ctrl && self.alt,
+            SCAN_K => return std::mem::take(&mut self.armed),
+            _ => {}
+        }
+        false
     }
 }
 
@@ -416,6 +461,8 @@ pub fn menu_text(text: &str) -> String {
 mod tests {
     use super::*;
 
+    const KEY_E0: u16 = 0x02;
+
     fn utf16(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
     }
@@ -451,7 +498,6 @@ mod tests {
 
     #[test]
     fn a_blocked_device_passes_only_the_first_key_up_of_each_key() {
-        const KEY_E0: u16 = 0x02;
         const NUMPAD_8: u16 = 0x48;
         let mut released = HashSet::new();
         let mut passes = |device, state| {
@@ -470,6 +516,49 @@ mod tests {
         assert!(!passes(2, KEY_E0 | KEY_UP));
         assert!(passes(3, 0), "device not blocked");
         assert!(passes(3, KEY_UP) && passes(3, KEY_UP));
+    }
+
+    /// The positions of the strokes (scan code, state) that complete the unblock chord.
+    fn chords(strokes: &[(u16, u16)]) -> Vec<usize> {
+        let mut keys = Keys::default();
+        let mut completed = Vec::new();
+        for (index, &(code, state)) in strokes.iter().enumerate() {
+            let stroke = KeyStroke {
+                code,
+                state,
+                information: 0,
+            };
+            if keys.unblock_chord(&stroke) {
+                completed.push(index);
+            }
+        }
+        completed
+    }
+
+    #[test]
+    fn ctrl_alt_k_completes_when_k_is_released() {
+        let (ctrl, alt, k) = ((SCAN_CTRL, 0), (SCAN_ALT, 0), (SCAN_K, 0));
+        let (ctrl_up, alt_up, k_up) = ((SCAN_CTRL, KEY_UP), (SCAN_ALT, KEY_UP), (SCAN_K, KEY_UP));
+        assert_eq!(chords(&[ctrl, alt, k, k, k, k_up]), [5], "K repeats");
+        assert_eq!(chords(&[alt, ctrl, k, k_up, k_up]), [3], "only once");
+        assert_eq!(
+            chords(&[ctrl, alt, k, ctrl_up, alt_up, k, k_up]),
+            [6],
+            "Ctrl and Alt may go up before K"
+        );
+        let (right_ctrl, right_alt) = ((SCAN_CTRL, KEY_E0), (SCAN_ALT, KEY_E0));
+        assert_eq!(chords(&[right_ctrl, right_alt, k, k_up]), [3]);
+    }
+
+    #[test]
+    fn k_without_both_ctrl_and_alt_down_is_not_the_chord() {
+        let (ctrl, alt, k) = ((SCAN_CTRL, 0), (SCAN_ALT, 0), (SCAN_K, 0));
+        let (ctrl_up, k_up) = ((SCAN_CTRL, KEY_UP), (SCAN_K, KEY_UP));
+        assert_eq!(chords(&[k, k_up]), []);
+        assert_eq!(chords(&[ctrl, k, k_up]), []);
+        assert_eq!(chords(&[alt, k, k_up]), []);
+        assert_eq!(chords(&[ctrl, ctrl_up, alt, k, k_up]), []);
+        assert_eq!(chords(&[k, ctrl, alt, k_up]), [], "K went down first");
     }
 
     #[test]
