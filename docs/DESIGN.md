@@ -67,7 +67,7 @@ A user must never be left with no working keyboard.
 5. While Windows is locked, keydock blocks nothing (`WTSRegisterSessionNotification`). The sign-in screen has no tray menu, so a receiver whose keyboard has an empty battery would lock the user out.
 6. Errors after startup never wait for a click: an open dialog would stop the message loop, which unblocks the keyboard.
 7. Tray menu items that work with the touchpad alone:
-   - **Pause keydock**: the built-in keyboard stays enabled until the user chooses **Resume**, also through reconnects. Use when the external keyboard is unreliable.
+   - **Pause keydock**: the built-in keyboard stays enabled until the user unchecks the item, also through reconnects. Use when the external keyboard is unreliable.
    - **Re-enable until next connect**: the built-in keyboard is enabled now; keydock blocks it again the next time an allowlisted keyboard connects. The item is always enabled: muda disables items without graying them, so a disabled item would look clickable.
 8. Ctrl+Alt+K on the blocked keyboard does the same as **Re-enable until next connect**, for a user whose external keyboard has an empty battery and who cannot use the touchpad.
    - A chord, not one held key: an external keyboard that rests on the laptop can hold keys down.
