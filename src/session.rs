@@ -143,11 +143,38 @@ mod tests {
         core::w,
     };
 
+    fn session_info(level: u32, flags: i32) -> WTSINFOEXW {
+        let mut info = WTSINFOEXW {
+            Level: level,
+            ..Default::default()
+        };
+        info.Data.WTSInfoExLevel1.SessionFlags = flags;
+        info
+    }
+
     #[test]
-    fn session_flags_say_locked_unlocked_or_unknown() {
+    fn locked_from_flags_says_locked_unlocked_or_unknown() {
         assert!(locked_from_flags(WTS_SESSIONSTATE_LOCK as i32).unwrap());
         assert!(!locked_from_flags(WTS_SESSIONSTATE_UNLOCK as i32).unwrap());
         assert!(locked_from_flags(WTS_SESSIONSTATE_UNKNOWN as i32).is_err());
+    }
+
+    #[test]
+    fn session_flags_needs_a_whole_level_one_record() {
+        let full = size_of::<WTSINFOEXW>() as u32;
+        let mut info = session_info(WTS_INFO_LEVEL_1, WTS_SESSIONSTATE_LOCK as i32);
+        let buffer = PWSTR((&raw mut info).cast());
+        assert_eq!(
+            session_flags(buffer, full).unwrap(),
+            WTS_SESSIONSTATE_LOCK as i32
+        );
+        assert!(session_flags(buffer, full - 1).is_err(), "a short record");
+        let mut other_level = session_info(2, WTS_SESSIONSTATE_LOCK as i32);
+        let buffer = PWSTR((&raw mut other_level).cast());
+        assert!(
+            session_flags(buffer, full).is_err(),
+            "only level 1 has flags"
+        );
     }
 
     #[test]
