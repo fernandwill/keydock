@@ -73,7 +73,7 @@ If the file exists but cannot be read or is not valid TOML, keydock starts with 
 
 ## Update notice
 
-About 60 seconds after it starts, and then every 24 hours, keydock asks GitHub for the latest release of this repository (`api.github.com/repos/<owner>/keydock/releases/latest`, User-Agent `keydock/<version>`). It sends nothing else. If the release is newer than the running version, the tray menu shows **Download update vX.Y.Z** at the top, which opens the release page, and the tooltip says so too. If the check fails, the menu shows an **Update check failed** item with the reason, which also opens the release page, and keydock tries again after an hour. keydock never downloads or installs anything itself.
+About 60 seconds after it starts, and then every 24 hours, keydock asks GitHub for the latest release of this repository (`api.github.com/repos/<owner>/keydock/releases/latest`, User-Agent `keydock/<version>`). It sends nothing else. If the release is newer than the running version, the tray menu shows **Download update vX.Y.Z** at the top, which opens the release page, and the tooltip says so too. If the check fails and no update is known yet, the menu shows an **Update check failed** item with the reason, which also opens the release page. After a failed check, keydock tries again after an hour. keydock never downloads or installs anything itself.
 
 To check now, click **Check for updates** in the tray menu. keydock then shows a notice with the result: the running version if it is current, the new version if one is out, or the reason if the check failed.
 

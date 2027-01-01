@@ -1052,8 +1052,9 @@ impl App {
                 self.update_note = Some(format!("update {tag} available"));
                 self.show_update_item(format!("Download update {tag}"))?;
             }
+            // A failed check says nothing about the update already found, so its item stays.
+            Outcome::Failed(_) if self.update_note.is_some() => {}
             Outcome::Failed(reason) => {
-                self.update_note = None;
                 // Clickable like the available notice: muda cannot gray an item it disables.
                 self.show_update_item(format!("Update check failed: {reason}"))?;
             }
