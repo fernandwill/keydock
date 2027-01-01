@@ -4,7 +4,7 @@ keydock is a Windows 10 and 11 x64 tray app that blocks a laptop's built-in keyb
 
 ## Install
 
-1. Download `keydock-<version>-x64.zip` from the [latest release](https://github.com/fernandwill/keydock/releases/latest). Unzip it to a folder that you will keep, because **Start at login** starts keydock from there.
+1. Download `keydock-vX.Y.Z-x64.zip`, for example `keydock-v0.1.4-x64.zip`, from the [latest release](https://github.com/fernandwill/keydock/releases/latest). Unzip it to a folder that you will keep, because **Start at login** starts keydock from there.
 2. Open a terminal as administrator in that folder and run `.\install-interception.exe /install`. This installs the Interception driver, which is free for non-commercial use only (see [Driver](#driver)).
 3. Restart Windows.
 4. Run `keydock.exe`. The file is not signed, so Windows can ask you to confirm the first start.
