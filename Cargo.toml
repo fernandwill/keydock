@@ -6,7 +6,7 @@ license = "MIT"
 repository = "https://github.com/fernandwill/keydock"
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 # Exact pin: tests/tray_quit.py and the error toast rely on this release's private window class,
 # callback message and icon ID.
