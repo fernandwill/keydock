@@ -18,7 +18,8 @@ jobs:
 
       - name: Test and lint
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          cargo +stable fmt --check
           cargo +stable test --locked
           cargo +stable clippy --locked --all-targets -- -D warnings
 
