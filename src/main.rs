@@ -11,7 +11,7 @@ mod session;
 mod update;
 
 use config::Config;
-use devices::{Change, KeyboardWatch, Present};
+use devices::{Change, KeyboardWatch, Location, Present};
 use interception::{Blocker, Devices, Driver, Keyboard, ScanError};
 use std::{
     cell::Cell,
@@ -406,6 +406,8 @@ struct Found {
     external: Vec<String>,
     /// VID:PID of each connected keyboard without a driver slot.
     no_slot: Vec<String>,
+    /// VID:PID (or hardware ID) of each keyboard whose built-in state Windows did not report.
+    unknown: Vec<String>,
     built_in: Devices,
 }
 
@@ -434,8 +436,11 @@ impl Found {
         if allowlist.is_empty() {
             return Status::NoneChecked;
         }
-        match self.no_slot.iter().find(|id| allowlist.contains(*id)) {
-            Some(vid_pid) => Status::NoSlot(self.name(vid_pid)),
+        if let Some(vid_pid) = self.no_slot.iter().find(|id| allowlist.contains(*id)) {
+            return Status::NoSlot(self.name(vid_pid));
+        }
+        match self.unknown.iter().find(|id| allowlist.contains(*id)) {
+            Some(id) => Status::Unknown(self.name(id)),
             None => Status::NotConnected,
         }
     }
@@ -491,7 +496,10 @@ fn append_unplugged(
     config: &Config,
 ) -> Result<(), Box<dyn Error>> {
     for vid_pid in &config.allowlist {
-        if !found.external.contains(vid_pid) && !found.no_slot.contains(vid_pid) {
+        let seen = found.external.contains(vid_pid)
+            || found.no_slot.contains(vid_pid)
+            || found.unknown.contains(vid_pid);
+        if !seen {
             let label = format!("{vid_pid} (not connected)");
             append_checkbox(submenu, found, config, vid_pid, &label)?;
         }
@@ -544,6 +552,10 @@ fn fill_keyboards(
                     found.no_slot.push(vid_pid);
                 }
             }
+            Entry::Unknown(id) => {
+                submenu.append(&disabled(&unknown_text(&id)))?;
+                found.unknown.push(id);
+            }
             Entry::Other(id) => submenu.append(&disabled(&id))?,
         }
     }
@@ -554,6 +566,10 @@ fn fill_keyboards(
         submenu.append(&disabled("No blockable built-in keyboard found"))?;
     }
     Ok(found)
+}
+
+fn unknown_text(id: &str) -> String {
+    format!("{id}: built-in state unknown, so it cannot trigger the block")
 }
 
 fn built_in_label(id: &str) -> String {
@@ -578,6 +594,8 @@ enum Entry {
         /// so it must not trigger the block.
         slot: bool,
     },
+    /// Windows did not say whether the keyboard is built-in: it is neither blocked nor a trigger.
+    Unknown(String),
     Other(String),
 }
 
@@ -588,7 +606,7 @@ fn entries(driver: &[Keyboard], present: &[Present]) -> Vec<Entry> {
     let mut entries = Vec::new();
     let mut models: Vec<String> = Vec::new();
     for keyboard in present {
-        if keyboard.internal {
+        if keyboard.location == Location::Internal {
             let slot = in_driver(&keyboard.id);
             entries.push(match slot {
                 Some(slot) => Entry::BuiltIn {
@@ -604,24 +622,41 @@ fn entries(driver: &[Keyboard], present: &[Present]) -> Vec<Entry> {
             Some(vid_pid) if models.contains(&vid_pid) => {}
             Some(vid_pid) => {
                 models.push(vid_pid.clone());
-                let slot = present
-                    .iter()
-                    .filter(|p| interception::vid_pid(&p.id).as_ref() == Some(&vid_pid))
-                    .all(|p| in_driver(&p.id).is_some());
-                let label = match &keyboard.name {
-                    Some(name) => format!("{name} ({vid_pid})"),
-                    None => format!("{vid_pid}: {}", keyboard.id),
-                };
-                entries.push(Entry::External {
-                    vid_pid,
-                    label,
-                    slot,
-                });
+                entries.push(model_entry(vid_pid, keyboard, present, driver));
+            }
+            None if keyboard.location == Location::Unknown => {
+                entries.push(Entry::Unknown(keyboard.id.clone()));
             }
             None => entries.push(Entry::Other(keyboard.id.clone())),
         }
     }
     entries
+}
+
+/// The entry for one external VID:PID. If one of its interfaces has an unknown state, the whole
+/// keyboard is unknown: its interfaces are one device, so no interface can be trusted alone.
+fn model_entry(
+    vid_pid: String,
+    keyboard: &Present,
+    present: &[Present],
+    driver: &[Keyboard],
+) -> Entry {
+    let mut interfaces = present
+        .iter()
+        .filter(|p| interception::vid_pid(&p.id).as_ref() == Some(&vid_pid));
+    if interfaces.clone().any(|p| p.location == Location::Unknown) {
+        return Entry::Unknown(vid_pid);
+    }
+    let slot = interfaces.all(|p| driver.iter().any(|k| k.id.eq_ignore_ascii_case(&p.id)));
+    let label = match &keyboard.name {
+        Some(name) => format!("{name} ({vid_pid})"),
+        None => format!("{vid_pid}: {}", keyboard.id),
+    };
+    Entry::External {
+        vid_pid,
+        label,
+        slot,
+    }
 }
 
 /// Scans again for `RESCAN_WINDOW` after each keyboard change, on a thread timer.
@@ -701,6 +736,8 @@ enum Status<'a> {
     NotConnected,
     /// The name of a checked keyboard that has no driver slot.
     NoSlot(&'a str),
+    /// The name of a checked keyboard whose built-in state Windows did not report.
+    Unknown(&'a str),
     /// The name of the keyboard that triggers the block.
     Blocking(&'a str),
     Paused,
@@ -718,6 +755,12 @@ fn tooltip(status: Status, update_note: Option<&str>) -> String {
         Status::NoSlot(name) => {
             format!(
                 "keydock: inactive, no Interception slot for {}",
+                short(name)
+            )
+        }
+        Status::Unknown(name) => {
+            format!(
+                "keydock: inactive, built-in state of {} unknown",
                 short(name)
             )
         }
@@ -1169,10 +1212,22 @@ mod tests {
     }
 
     fn present(id: &str, internal: bool) -> Present {
+        let location = if internal {
+            Location::Internal
+        } else {
+            Location::External
+        };
         Present {
             id: id.to_string(),
-            internal,
+            location,
             name: None,
+        }
+    }
+
+    fn unknown(id: &str) -> Present {
+        Present {
+            location: Location::Unknown,
+            ..present(id, false)
         }
     }
 
@@ -1240,6 +1295,110 @@ mod tests {
         ];
         assert_eq!(entries(&both, &present), [external(true)]);
         assert_eq!(entries(&both[1..], &present), [external(false)]);
+    }
+
+    #[test]
+    fn an_unknown_keyboard_is_listed_but_neither_blocked_nor_a_trigger() {
+        let driver = [keyboard(2, ITE), keyboard(3, KEYCHRON)];
+        let present = [present(ITE, true), unknown(KEYCHRON)];
+        assert_eq!(
+            entries(&driver, &present),
+            [
+                Entry::BuiltIn {
+                    device: 2,
+                    id: ITE.into()
+                },
+                Entry::Unknown("3434:0351".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_keyboard_gets_no_checkbox_and_says_why() {
+        let config = Config {
+            allowlist: allowlist(&["3434:0351"]),
+            ..Config::default()
+        };
+        let driver = [keyboard(2, ITE), keyboard(3, KEYCHRON)];
+        let submenu = Submenu::new("Keyboards", true);
+        let found = fill_keyboards(
+            &submenu,
+            &driver,
+            &Ok(vec![present(ITE, true), unknown(KEYCHRON)]),
+            &config,
+        )
+        .unwrap();
+        assert!(found.external.is_empty(), "or it would trigger a block");
+        assert!(found.checkboxes.is_empty(), "or it could be checked");
+        assert_eq!(found.unknown, ["3434:0351"]);
+        assert_eq!(
+            unknown_text("3434:0351"),
+            "3434:0351: built-in state unknown, so it cannot trigger the block"
+        );
+    }
+
+    #[test]
+    fn an_unknown_checked_keyboard_is_not_listed_as_not_connected() {
+        let config = Config {
+            allowlist: allowlist(&["3434:0351"]),
+            ..Config::default()
+        };
+        let driver = [keyboard(2, ITE), keyboard(3, KEYCHRON)];
+        let submenu = Submenu::new("Keyboards", true);
+        fill_keyboards(
+            &submenu,
+            &driver,
+            &Ok(vec![present(ITE, true), unknown(KEYCHRON)]),
+            &config,
+        )
+        .unwrap();
+        let items = submenu.items();
+        let boxes = items.iter().filter_map(|item| item.as_check_menuitem());
+        let texts: Vec<String> = boxes.map(|b| b.text()).collect();
+        assert!(
+            texts.is_empty(),
+            "a connected keyboard is not not-connected: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_keyboard_with_one_unknown_interface_is_unknown_as_a_whole() {
+        let present = [present(KEYCHRON, false), unknown(KEYCHRON_2)];
+        let driver = [keyboard(3, KEYCHRON), keyboard(4, KEYCHRON_2)];
+        assert_eq!(
+            entries(&driver, &present),
+            [Entry::Unknown("3434:0351".into())]
+        );
+    }
+
+    #[test]
+    fn an_unknown_keyboard_does_not_change_the_other_keyboards_of_a_scan() {
+        let mouse_keyboard = r"HID\VID_046D&PID_C547&REV_0402&MI_01";
+        let driver = [
+            keyboard(2, ITE),
+            keyboard(3, KEYCHRON),
+            keyboard(4, mouse_keyboard),
+        ];
+        let present = [
+            present(ITE, true),
+            unknown(mouse_keyboard),
+            present(KEYCHRON, false),
+        ];
+        assert_eq!(
+            entries(&driver, &present),
+            [
+                Entry::BuiltIn {
+                    device: 2,
+                    id: ITE.into()
+                },
+                Entry::Unknown("046D:C547".into()),
+                Entry::External {
+                    vid_pid: "3434:0351".into(),
+                    label: format!("3434:0351: {KEYCHRON}"),
+                    slot: true
+                },
+            ]
+        );
     }
 
     #[test]
@@ -1327,6 +1486,7 @@ mod tests {
             checkboxes: HashMap::from([(MenuId::new("1"), "3434:0351".to_string())]),
             external: vec!["3434:0351".into()],
             no_slot: Vec::new(),
+            unknown: Vec::new(),
             built_in: interception::device_bit(2),
         };
         found.scan_failed();
@@ -1388,7 +1548,11 @@ mod tests {
         const TOOLTIP_UNITS: usize = 127;
         // The longest name a USB keyboard can report, in characters of two UTF-16 units.
         let name = "\u{1F600}".repeat(63);
-        for status in [Status::Blocking(&name), Status::NoSlot(&name)] {
+        for status in [
+            Status::Blocking(&name),
+            Status::NoSlot(&name),
+            Status::Unknown(&name),
+        ] {
             let text = tooltip(status, Some("update v10.10.10 available"));
             let units = text.encode_utf16().count();
             assert!(units <= TOOLTIP_UNITS, "{units} units: {text}");
@@ -1466,6 +1630,17 @@ mod tests {
         assert_eq!(
             found.inactive_reason(&allowlist(&["046D:C547", "3434:0351"])),
             Status::NoSlot("Keychron V5")
+        );
+    }
+
+    #[test]
+    fn a_checked_keyboard_of_unknown_state_is_not_reported_as_unplugged() {
+        let mut found = scan(false);
+        found.unknown.push("3434:0351".into());
+        found.no_slot.clear();
+        assert_eq!(
+            found.inactive_reason(&allowlist(&["3434:0351"])),
+            Status::Unknown("Keychron V5")
         );
     }
 

@@ -116,13 +116,22 @@ impl Drop for DeviceList {
     }
 }
 
+/// Whether Windows places a keyboard in the PC's own device container.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Location {
+    /// Part of the PC: the built-in keyboard.
+    Internal,
+    External,
+    /// The property could not be read, so nothing is known.
+    Unknown,
+}
+
 /// A keyboard that Windows lists as present.
 #[derive(Clone, PartialEq)]
 pub struct Present {
     /// The first hardware ID.
     pub id: String,
-    /// Windows counts it as part of the PC.
-    pub internal: bool,
+    pub location: Location,
     /// The name an external keyboard reports, for example `Keychron V5`.
     pub name: Option<String>,
 }
@@ -144,31 +153,37 @@ pub fn present_keyboards() -> windows::core::Result<Vec<Present>> {
             Err(error) if error.code() == ERROR_NO_MORE_ITEMS.to_hresult() => break,
             Err(error) => return Err(error),
         }
-        let mut local = [0u8; 1];
-        // A device without the property is not counted as internal.
-        let internal = property(
-            &list,
-            &device,
-            &DEVPKEY_Device_InLocalMachineContainer,
-            &mut local,
-        )
-        .is_some()
-            && local[0] != 0;
+        let location = location(&list, &device);
         let mut ids = [0u8; HARDWARE_ID_BYTES];
         if let Some(bytes) = property(&list, &device, &DEVPKEY_Device_HardwareIds, &mut ids)
             && let Some(id) = first_string(&ids[..bytes])
         {
             // The parent of a built-in PS/2 keyboard is a chip on the mainboard, so its name
             // would mislead.
-            let name = if internal {
-                None
-            } else {
-                reported_name(&device)
+            let name = match location {
+                Location::External => reported_name(&device),
+                Location::Internal | Location::Unknown => None,
             };
-            present.push(Present { id, internal, name });
+            present.push(Present { id, location, name });
         }
     }
     Ok(present)
+}
+
+/// Reads the container flag. Any failed read, including a missing property (ERROR_NOT_FOUND), is
+/// Unknown: a failed read does not prove the keyboard is external.
+fn location(list: &DeviceList, device: &SP_DEVINFO_DATA) -> Location {
+    let mut flag = [0u8; 1];
+    match property(
+        list,
+        device,
+        &DEVPKEY_Device_InLocalMachineContainer,
+        &mut flag,
+    ) {
+        Some(1) if flag[0] != 0 => Location::Internal,
+        Some(1) => Location::External,
+        _ => Location::Unknown,
+    }
 }
 
 /// The first string in a string or multi-string property.

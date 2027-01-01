@@ -38,6 +38,7 @@ Only one keydock runs per Windows session. If keydock is already running, a seco
 - Each external keyboard model has a checkbox. Its label is the name that the keyboard reports and its VID:PID, for example `Keychron V5 (3434:0351)`. A keyboard that reports no name shows its VID:PID and its hardware ID. Check the keyboards that should trigger the block. The block starts or stops at once when you click.
 - A checked keyboard that is not connected stays in the list, for example as `3434:0351 (not connected)`, so you can uncheck it.
 - Every keyboard that Windows counts as part of the PC is a built-in keyboard. It is listed as `Built-in keyboard (VID:PID)`, or with its hardware ID if it has no VID:PID, and cannot be checked. keydock blocks each built-in keyboard that the driver lists. A built-in keyboard that the driver does not list shows `not blockable until Windows restarts` after its label.
+- A keyboard whose built-in state Windows does not report is listed as `VID:PID: built-in state unknown, so it cannot trigger the block`. It has no checkbox, and keydock does not block it.
 - If the Interception DLL or driver is missing, one disabled item says so (`Keyboards: <reason>`) instead of the submenu. At startup, keydock also shows an error notification when the DLL or driver is missing or it finds no blockable built-in keyboard.
 - keydock saves the checked list and the pause setting when you change them. See [Settings file](#settings-file).
 
@@ -55,6 +56,7 @@ Hover over the icon to see the state. keydock cuts a keyboard name longer than 2
 | `keydock: inactive, no keyboard checked in the menu` | No keyboard is checked. |
 | `keydock: inactive, no checked keyboard connected` | A keyboard is checked, but none is connected. |
 | `keydock: inactive, no Interception slot for <keyboard>` | A checked keyboard has no driver slot. See the known limit below. |
+| `keydock: inactive, built-in state of <keyboard> unknown` | Windows has not told keydock whether a checked keyboard is built in, so it cannot trigger the block. |
 
 ### Settings file
 
