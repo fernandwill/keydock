@@ -115,6 +115,20 @@ unsafe extern "system" fn on_message(
     unsafe { DefSubclassProc(window, message, event, detail) }
 }
 
+// Tests that touch LOCKED or the filter statics in interception.rs hold this lock, so they do not race.
+#[cfg(test)]
+pub(crate) fn lock_state_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(crate) fn set_locked_for_test(locked: bool) {
+    LOCKED.store(locked, Ordering::Relaxed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +152,7 @@ mod tests {
 
     #[test]
     fn lock_and_unlock_notices_set_the_state_and_other_notices_keep_it() {
+        let _state = lock_state_for_test();
         let window = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
