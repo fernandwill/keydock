@@ -50,6 +50,7 @@ Hover over the icon to see the state. keydock cuts a keyboard name longer than 2
 | `keydock: blocking the built-in keyboard for <keyboard>` | The block is on. `<keyboard>` is the connected keyboard that triggers it. |
 | `keydock: paused` | **Pause keydock** is on. |
 | `keydock: built-in keyboard on until the next connect` | **Re-enable until next connect** is on while a checked keyboard is connected. |
+| `keydock: not blocking, Windows lock state unknown` | Windows has not told keydock whether the PC is locked, so the built-in keyboard stays on. keydock tries again every 5 seconds. |
 | `keydock: inactive` | keydock cannot block, for example because the driver or a blockable built-in keyboard is missing. The menu or an error notification says why. |
 | `keydock: inactive, no keyboard checked in the menu` | No keyboard is checked. |
 | `keydock: inactive, no checked keyboard connected` | A keyboard is checked, but none is connected. |

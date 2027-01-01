@@ -705,6 +705,8 @@ enum Status<'a> {
     Blocking(&'a str),
     Paused,
     Suspended,
+    /// The block is set, but keys pass until Windows says whether it is locked.
+    LockUnknown,
 }
 
 fn tooltip(status: Status, update_note: Option<&str>) -> String {
@@ -727,6 +729,7 @@ fn tooltip(status: Status, update_note: Option<&str>) -> String {
         }
         Status::Paused => "keydock: paused".into(),
         Status::Suspended => "keydock: built-in keyboard on until the next connect".into(),
+        Status::LockUnknown => "keydock: not blocking, Windows lock state unknown".into(),
     };
     match update_note {
         Some(note) => format!("{text} ({note})"),
@@ -802,6 +805,12 @@ impl App {
         if let Some(blocker) = &self.blocker {
             blocker.block(if blocking { self.found.built_in } else { 0 });
         }
+        // The input thread passes every key until the lock state is known, so do not show a block.
+        let (status, blocking) = if blocking && self.session_retry != 0 && session::locked() {
+            (Status::LockUnknown, false)
+        } else {
+            (status, blocking)
+        };
         // The shell refuses tray updates while Explorer restarts or hangs. The tray only shows
         // the state, so that must not stop keydock; the message loop retries on its next message.
         self.tray_stale
@@ -1000,6 +1009,8 @@ impl App {
             let _ = unsafe { KillTimer(None, self.session_retry) };
             self.session_retry = 0;
         }
+        // Also after a failure: a notice may have told the state meanwhile.
+        self.refresh();
     }
 
     /// Reads the connected keyboards again and applies the result.
@@ -1366,6 +1377,10 @@ mod tests {
             "keydock: blocking the built-in keyboard for Keychron V5 (update v0.2.0 available)"
         );
         assert_eq!(tooltip(Status::Paused, None), "keydock: paused");
+        assert_eq!(
+            tooltip(Status::LockUnknown, None),
+            "keydock: not blocking, Windows lock state unknown"
+        );
     }
 
     #[test]
