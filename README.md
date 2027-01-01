@@ -12,11 +12,63 @@ keydock is a Windows 10 and 11 x64 tray app that blocks a laptop's built-in keyb
 
 ## Use keydock
 
-Look for the keyboard icon in the Windows notification area (check hidden icons if necessary). It has a red slash while keydock blocks the built-in keyboard. Hover over it to see its state: `keydock: blocking the built-in keyboard for <keyboard>`, `keydock: inactive` and the reason, `keydock: paused`, or `keydock: built-in keyboard on until the next connect`. The reason is `no keyboard checked in the menu`, `no checked keyboard connected`, or `no Interception slot for <keyboard>` (see the known limit below). Without a reason, keydock cannot block at all, and the menu or an error notification says why. Right-click to see the **Keyboards** submenu. It lists the connected keyboards. A checked keyboard that is not connected stays in the list, for example as `3434:0351 (not connected)`, so you can uncheck it. Every keyboard that Windows counts as part of the PC is listed as `Built-in keyboard` and cannot be checked; keydock blocks all of them. Each external keyboard model has a checkbox labeled with the name it reports and its VID:PID, for example `Keychron V5 (3434:0351)`, or with its VID:PID and hardware ID if it reports no name; check the keyboards that should trigger the block. The block starts or stops at once when you click. keydock saves the checked list to `%APPDATA%\keydock\config.toml` when you click. If that file cannot be read, the menu says so and keydock does not overwrite it. If the Interception DLL or driver is missing, one disabled item says so instead of the submenu. At startup keydock also shows an error notification when the DLL or driver is missing or it finds no blockable built-in keyboard. **Pause keydock** keeps the built-in keyboard on until you click it again, also after a restart. **Re-enable until next connect** turns the built-in keyboard on until an allowlisted keyboard is plugged in again. Ctrl+Alt+K on the blocked built-in keyboard does the same when you release K (the key at K's place on a QWERTY keyboard). **Start at login** makes Windows start this `keydock.exe` when you sign in (a per-user `Run` registry value, no admin rights). If you move keydock's folder, or switch keydock off in Task Manager or Settings, the item shows unchecked; check it again. Choose **Quit** to exit; the built-in keyboard works again at once, and also if keydock crashes or is killed. There is no application window. Only one keydock runs per Windows session: if keydock is already running, a second start exits at once with no message.
+Look for the keyboard icon in the Windows notification area (check hidden icons if necessary). It has a red slash while keydock blocks the built-in keyboard. Hover over it to see the state (see [Tooltip](#tooltip)). Right-click it to open the menu.
 
-**Known limit:** the Interception driver hands out a limited number of device slots per Windows session, and every keyboard connection uses new ones (the Keychron used two per connection on the development laptop). When they run out, a newly connected keyboard is listed by Windows but types nothing, with or without keydock running. keydock then shows `<VID:PID>: no Interception slot yet; if this stays, restart Windows` and does not block the built-in keyboard. For a second or two after you plug a keyboard in, keydock can show this message even when slots are free, because the driver is slow to list the keyboard. If a checked keyboard still has no slot after about 5 seconds, keydock also shows an error notification. Restart Windows to get the slots back.
+### My built-in keyboard is blocked
 
-**Known limit:** keydock counts a keyboard as connected while Windows lists it. A wireless keyboard's USB receiver stays listed when the keyboard is off or its battery is empty, so if you allowlist the receiver, the built-in keyboard stays blocked. Press Ctrl+Alt+K on the built-in keyboard, or use the touchpad to choose **Re-enable until next connect** or **Pause keydock**. The built-in keyboard always works while Windows is locked, so you can still sign in. Some Bluetooth LE keyboards may also stay listed while disconnected.
+1. Press Ctrl+Alt+K on the blocked built-in keyboard. keydock unblocks it when you release K (the key at K's place on a QWERTY keyboard). It stays on until an allowlisted keyboard connects again.
+2. Use the touchpad to right-click the keyboard icon. Choose **Re-enable until next connect** to turn the built-in keyboard on until an allowlisted keyboard connects again. Choose **Pause keydock** to keep it on until you click **Pause keydock** again.
+3. If keydock quits or crashes, or you choose **Quit**, the built-in keyboard works again at once. Start keydock again to block it again.
+
+### Menu
+
+| Item | What it does |
+| --- | --- |
+| **Keyboards** | Submenu that lists the keyboards that Windows reports. Check each external keyboard that should trigger the block. See [Keyboards](#keyboards). |
+| **Pause keydock** | Keeps the built-in keyboard on until you click it again. The setting stays after a restart. |
+| **Re-enable until next connect** | Turns the built-in keyboard on until an allowlisted keyboard connects again. |
+| **Start at login** | Starts keydock when you sign in. See [Start at login](#start-at-login). |
+| **Quit** | Exits keydock. The built-in keyboard works again at once. |
+
+Only one keydock runs per Windows session. If keydock is already running, a second start exits at once with no message. There is no application window.
+
+### Keyboards
+
+- Each external keyboard model has a checkbox. Its label is the name that the keyboard reports and its VID:PID, for example `Keychron V5 (3434:0351)`. A keyboard that reports no name shows its VID:PID and its hardware ID. Check the keyboards that should trigger the block. The block starts or stops at once when you click.
+- A checked keyboard that is not connected stays in the list, for example as `3434:0351 (not connected)`, so you can uncheck it.
+- Every keyboard that Windows counts as part of the PC is a built-in keyboard. It is listed as `Built-in keyboard (VID:PID)`, or with its hardware ID if it has no VID:PID, and cannot be checked. keydock blocks each built-in keyboard that the driver lists. A built-in keyboard that the driver does not list shows `not blockable until Windows restarts` after its label.
+- If the Interception DLL or driver is missing, one disabled item says so (`Keyboards: <reason>`) instead of the submenu. At startup, keydock also shows an error notification when the DLL or driver is missing or it finds no blockable built-in keyboard.
+- keydock saves the checked list and the pause setting when you change them. See [Settings file](#settings-file).
+
+### Tooltip
+
+Hover over the icon to see the state. keydock cuts a keyboard name longer than 24 characters.
+
+| Tooltip | Meaning |
+| --- | --- |
+| `keydock: blocking the built-in keyboard for <keyboard>` | The block is on. `<keyboard>` is the connected keyboard that triggers it. |
+| `keydock: paused` | **Pause keydock** is on. |
+| `keydock: built-in keyboard on until the next connect` | **Re-enable until next connect** is on while a checked keyboard is connected. |
+| `keydock: inactive` | keydock cannot block, for example because the driver or a blockable built-in keyboard is missing. The menu or an error notification says why. |
+| `keydock: inactive, no keyboard checked in the menu` | No keyboard is checked. |
+| `keydock: inactive, no checked keyboard connected` | A keyboard is checked, but none is connected. |
+| `keydock: inactive, no Interception slot for <keyboard>` | A checked keyboard has no driver slot. See the known limit below. |
+
+### Settings file
+
+keydock keeps its settings in `%APPDATA%\keydock\config.toml`. The file holds the checked keyboards (VID:PID) and the pause setting. Unknown keys are ignored, so an older keydock reads a newer file.
+
+If the file exists but cannot be read or is not valid TOML, keydock starts with no checked keyboards. The menu shows a disabled item that says why (`config.toml could not be read: <reason>` or `config.toml is not valid: <reason>`), followed by `; changes are not saved`. keydock does not save over the file.
+
+### Start at login
+
+**Start at login** makes Windows start this `keydock.exe` when you sign in. It adds a per-user `Run` registry value, so no admin rights are needed. If you move keydock's folder, or switch keydock off in Task Manager or Settings, the item shows unchecked. Check it again to turn it on.
+
+### Known limits
+
+**Interception slots.** The Interception driver gives out a limited number of device slots until Windows restarts. Each keyboard connection uses new ones (the Keychron used two per connection on the development laptop). When they run out, a newly connected keyboard is listed by Windows but types nothing, with or without keydock running. keydock then shows `<VID:PID>: no Interception slot yet; if this stays, restart Windows` and does not block the built-in keyboard because of that keyboard. For a second or two after you plug a keyboard in, keydock can show this message even when slots are free, because the driver is slow to list the keyboard. If a checked keyboard still has no slot after about 5 seconds, keydock also shows an error notification. Restart Windows to get the slots back.
+
+**Wireless receivers that stay listed.** keydock counts a keyboard as connected while Windows lists it. A wireless keyboard's USB receiver stays listed when the keyboard is off or its battery is empty. If you check the receiver, the built-in keyboard stays blocked. Then press Ctrl+Alt+K on the built-in keyboard, or use the touchpad to choose **Re-enable until next connect** or **Pause keydock**. The built-in keyboard always works while Windows is locked, so you can still sign in. Some Bluetooth LE keyboards may also stay listed while disconnected.
 
 ## Update notice
 
