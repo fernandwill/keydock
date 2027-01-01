@@ -3,6 +3,8 @@ name: test
 on:
   push:
     branches: ["**"]
+  # A fork's PR has no push run in this repo, so this is the only check it gets.
+  pull_request:
 
 permissions:
   contents: read
