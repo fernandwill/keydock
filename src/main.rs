@@ -952,24 +952,7 @@ impl App {
                 },
             }
             // Drained on every message: a thread message posted while the menu is open never arrives here.
-            for answer in update_results.try_iter() {
-                if answer.manual {
-                    let toast = match answer.outcome {
-                        Outcome::Failed(_) => Toast::Error,
-                        Outcome::UpToDate | Outcome::Available(_) => Toast::Info,
-                    };
-                    let text = update::message(&answer.outcome, env!("CARGO_PKG_VERSION"));
-                    notify(toast, &self.tray, &text);
-                }
-                // The update notice is not worth stopping keydock for.
-                if let Err(error) = self.show_update(answer.outcome) {
-                    notify(
-                        Toast::Error,
-                        &self.tray,
-                        &format!("keydock could not show the update check: {error}"),
-                    );
-                }
-            }
+            self.show_answers(update_results);
             // Before the clicks and keyboard changes: a newer one of those may block again.
             if self.chords.try_iter().count() > 0 {
                 self.policy.suspended = true;
@@ -988,50 +971,8 @@ impl App {
             {
                 self.login.set_checked(on);
             }
-            let mut changed = false;
-            for change in self.changes.try_iter() {
-                changed = true;
-                let allowlist = &self.settings.config.allowlist;
-                if change.arrived
-                    && interception::vid_pid(&change.link)
-                        .is_some_and(|vid_pid| allowlist.contains(&vid_pid))
-                {
-                    self.policy.allowlisted_arrived();
-                }
-            }
-            if changed {
-                self.rescans.start();
-            }
-            let tick = message.message == WM_TIMER && message.wParam.0 == self.rescans.timer;
-            // Not right at a report: a scan rebuilds the checkboxes, which would lose a click that
-            // is still in the queue. Windows delivers timer ticks after all other messages.
-            let scan = tick || (changed && self.rescans.timer == 0);
-            if scan
-                && self.rescans.due()
-                && let Err(error) = self.rescan()
-            {
-                // Stops blocking; the next keyboard change tries again.
-                self.found.scan_failed();
-                self.rescans.stop();
-                self.refresh();
-                notify(
-                    Toast::Error,
-                    &self.tray,
-                    &format!("keydock could not update the keyboard list: {error}"),
-                );
-            }
-            if self.blocker.as_ref().is_some_and(Blocker::stopped) {
-                // Dropping joins the finished thread. Its driver connection closed, which
-                // cleared the filters, so the built-in keyboard already works.
-                self.blocker = None;
-                notify(
-                    Toast::Error,
-                    &self.tray,
-                    "keydock's input thread stopped, so the built-in keyboard is no longer \
-                     blocked. Restart keydock to block it again.",
-                );
-                self.refresh();
-            }
+            self.follow_changes(&message);
+            self.drop_stopped_blocker();
             if self.session_retry != 0
                 && message.message == WM_TIMER
                 && message.wParam.0 == self.session_retry
@@ -1041,6 +982,78 @@ impl App {
             if self.tray_stale.get() {
                 self.refresh();
             }
+        }
+    }
+
+    fn show_answers(&mut self, update_results: &mpsc::Receiver<Answer>) {
+        for answer in update_results.try_iter() {
+            if answer.manual {
+                let toast = match answer.outcome {
+                    Outcome::Failed(_) => Toast::Error,
+                    Outcome::UpToDate | Outcome::Available(_) => Toast::Info,
+                };
+                let text = update::message(&answer.outcome, env!("CARGO_PKG_VERSION"));
+                notify(toast, &self.tray, &text);
+            }
+            // The update notice is not worth stopping keydock for.
+            if let Err(error) = self.show_update(answer.outcome) {
+                notify(
+                    Toast::Error,
+                    &self.tray,
+                    &format!("keydock could not show the update check: {error}"),
+                );
+            }
+        }
+    }
+
+    /// Takes in the reported keyboard changes, and scans if `message` or a change makes one due.
+    fn follow_changes(&mut self, message: &MSG) {
+        let mut changed = false;
+        for change in self.changes.try_iter() {
+            changed = true;
+            let allowlist = &self.settings.config.allowlist;
+            if change.arrived
+                && interception::vid_pid(&change.link)
+                    .is_some_and(|vid_pid| allowlist.contains(&vid_pid))
+            {
+                self.policy.allowlisted_arrived();
+            }
+        }
+        if changed {
+            self.rescans.start();
+        }
+        let tick = message.message == WM_TIMER && message.wParam.0 == self.rescans.timer;
+        // Not right at a report: a scan rebuilds the checkboxes, which would lose a click that
+        // is still in the queue. Windows delivers timer ticks after all other messages.
+        let scan = tick || (changed && self.rescans.timer == 0);
+        if scan
+            && self.rescans.due()
+            && let Err(error) = self.rescan()
+        {
+            // Stops blocking; the next keyboard change tries again.
+            self.found.scan_failed();
+            self.rescans.stop();
+            self.refresh();
+            notify(
+                Toast::Error,
+                &self.tray,
+                &format!("keydock could not update the keyboard list: {error}"),
+            );
+        }
+    }
+
+    fn drop_stopped_blocker(&mut self) {
+        if self.blocker.as_ref().is_some_and(Blocker::stopped) {
+            // Dropping joins the finished thread. Its driver connection closed, which
+            // cleared the filters, so the built-in keyboard already works.
+            self.blocker = None;
+            notify(
+                Toast::Error,
+                &self.tray,
+                "keydock's input thread stopped, so the built-in keyboard is no longer \
+                 blocked. Restart keydock to block it again.",
+            );
+            self.refresh();
         }
     }
 
