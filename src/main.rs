@@ -191,8 +191,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             Toast::Error,
             &tray,
             &format!(
-                "keydock cannot see when Windows locks ({}), so the built-in keyboard can stay \
-                 blocked at the sign-in screen.",
+                "keydock cannot read whether Windows is locked ({}), so it does not block the \
+                 built-in keyboard until Windows reports a lock or unlock.",
                 error.message()
             ),
         );

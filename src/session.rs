@@ -1,20 +1,28 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification},
+        Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM},
+        System::RemoteDesktop::{
+            NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+            WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSINFOEXW,
+            WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
+        },
         UI::{
             Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::{WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK},
         },
     },
-    core::Result,
+    core::{Error, PWSTR, Result},
 };
 
+// Starts true: until watch reads the state, blocking nothing is the safe choice.
 // A static, so the input thread can read it even while the main thread is busy.
-static LOCKED: AtomicBool = AtomicBool::new(false);
+static LOCKED: AtomicBool = AtomicBool::new(true);
 
-/// Whether the Windows session is locked.
+// WTSINFOEX level 1 is the one that carries SessionFlags.
+const WTS_INFO_LEVEL_1: u32 = 1;
+
+/// Whether the Windows session is locked, or not yet known to be unlocked.
 pub fn locked() -> bool {
     LOCKED.load(Ordering::Relaxed)
 }
@@ -24,7 +32,57 @@ pub fn locked() -> bool {
 pub fn watch(window: HWND) -> Result<()> {
     unsafe {
         SetWindowSubclass(window, Some(on_message), 0, 0).ok()?;
-        WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)
+        // Registered before the read: a change after this point is queued for this thread and
+        // applied after the read, so it is not lost.
+        WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)?;
+    }
+    // A failed read keeps the state: locked at startup, or what a notice has said since.
+    LOCKED.store(read_locked()?, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Reads the lock state of the current session from WTSINFOEX.
+fn read_locked() -> Result<bool> {
+    let mut buffer = PWSTR::null();
+    let mut bytes = 0;
+    let queried = unsafe {
+        WTSQuerySessionInformationW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut bytes,
+        )
+    };
+    let flags = queried.and_then(|()| session_flags(buffer, bytes));
+    // Freed on every path, so a size or level error does not leak the buffer.
+    if !buffer.is_null() {
+        unsafe { WTSFreeMemory(buffer.0.cast()) };
+    }
+    flags.and_then(locked_from_flags)
+}
+
+/// Takes SessionFlags out of the buffer after checking its size and level.
+fn session_flags(buffer: PWSTR, bytes: u32) -> Result<i32> {
+    if buffer.is_null() || (bytes as usize) < size_of::<WTSINFOEXW>() {
+        return Err(Error::new(E_FAIL, "session information is too short"));
+    }
+    let info = unsafe { &*buffer.0.cast::<WTSINFOEXW>() };
+    if info.Level != WTS_INFO_LEVEL_1 {
+        return Err(Error::new(
+            E_FAIL,
+            format!("session information has level {}", info.Level),
+        ));
+    }
+    Ok(unsafe { info.Data.WTSInfoExLevel1.SessionFlags })
+}
+
+/// Windows 10 and 11 write WTS_SESSIONSTATE_* into SessionFlags.
+fn locked_from_flags(flags: i32) -> Result<bool> {
+    match flags as u32 {
+        WTS_SESSIONSTATE_LOCK => Ok(true),
+        WTS_SESSIONSTATE_UNLOCK => Ok(false),
+        _ => Err(Error::new(E_FAIL, format!("unknown session state {flags}"))),
     }
 }
 
@@ -50,12 +108,22 @@ unsafe extern "system" fn on_message(
 mod tests {
     use super::*;
     use windows::{
-        Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WINDOW_EX_STYLE,
-            WINDOW_STYLE, WTS_SESSION_LOGON,
+        Win32::{
+            System::RemoteDesktop::WTS_SESSIONSTATE_UNKNOWN,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WINDOW_EX_STYLE,
+                WINDOW_STYLE, WTS_SESSION_LOGON,
+            },
         },
         core::w,
     };
+
+    #[test]
+    fn session_flags_say_locked_unlocked_or_unknown() {
+        assert!(locked_from_flags(WTS_SESSIONSTATE_LOCK as i32).unwrap());
+        assert!(!locked_from_flags(WTS_SESSIONSTATE_UNLOCK as i32).unwrap());
+        assert!(locked_from_flags(WTS_SESSIONSTATE_UNKNOWN as i32).is_err());
+    }
 
     #[test]
     fn lock_and_unlock_notices_set_the_state_and_other_notices_keep_it() {
@@ -83,7 +151,7 @@ mod tests {
             unsafe { SendMessageW(window, WM_WTSSESSION_CHANGE, event, None) };
             locked()
         };
-        assert!(!locked());
+        // The start state depends on the real session, so only the notices are checked.
         assert!(after(WTS_SESSION_LOCK));
         assert!(after(WTS_SESSION_LOGON), "still locked");
         assert!(!after(WTS_SESSION_UNLOCK));
