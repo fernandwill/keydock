@@ -41,32 +41,47 @@ pub fn spawn_checker(
     wake: impl Fn() + Send + 'static,
 ) {
     thread::spawn(move || {
-        let mut wait = FIRST_CHECK_DELAY;
-        loop {
-            let Some(asked) = next_check(&requests, wait) else {
-                return;
-            };
-            let outcome = match api_path() {
-                None => Outcome::Failed("the repository is not on GitHub".into()),
-                Some(path) => match fetch(&path) {
-                    Ok((status, body)) => outcome(status, &body, env!("CARGO_PKG_VERSION")),
-                    Err(error) => Outcome::Failed(describe(&error)),
-                },
-            };
-            // A click during the check gets this answer too, so it needs no second request. Drained
-            // first: `asked ||` would skip the drain and leave the click for another check.
-            let manual = drain_requests(&requests) || asked;
-            let pause = match outcome {
-                Outcome::Failed(_) => RETRY_INTERVAL,
-                Outcome::UpToDate | Outcome::Available(_) => CHECK_INTERVAL,
-            };
-            if results.send(Answer { manual, outcome }).is_err() {
-                return;
-            }
-            wake();
-            wait = pause;
-        }
+        run_checker(requests, results, wake, FIRST_CHECK_DELAY, check_github);
     });
+}
+
+/// The checker loop. `check` does one real check; `first_delay` is the wait before the first one.
+fn run_checker(
+    requests: Receiver<()>,
+    results: Sender<Answer>,
+    wake: impl Fn(),
+    first_delay: Duration,
+    mut check: impl FnMut() -> Outcome,
+) {
+    let mut wait = first_delay;
+    loop {
+        let Some(asked) = next_check(&requests, wait) else {
+            return;
+        };
+        let outcome = check();
+        // A click during the check gets this answer too, so it needs no second request. Drained
+        // first: `asked ||` would skip the drain and leave the click for another check.
+        let manual = drain_requests(&requests) || asked;
+        let pause = match outcome {
+            Outcome::Failed(_) => RETRY_INTERVAL,
+            Outcome::UpToDate | Outcome::Available(_) => CHECK_INTERVAL,
+        };
+        if results.send(Answer { manual, outcome }).is_err() {
+            return;
+        }
+        wake();
+        wait = pause;
+    }
+}
+
+fn check_github() -> Outcome {
+    match api_path() {
+        None => Outcome::Failed("the repository is not on GitHub".into()),
+        Some(path) => match fetch(&path) {
+            Ok((status, body)) => outcome(status, &body, env!("CARGO_PKG_VERSION")),
+            Err(error) => Outcome::Failed(describe(&error)),
+        },
+    }
 }
 
 /// Waits up to `wait` for a request. `Some(true)` for a request, `Some(false)` when the wait ends
@@ -313,12 +328,70 @@ mod tests {
         assert!(reason.contains("403"), "{reason}");
     }
 
+    /// Runs the checker loop on a thread, so a test that hangs fails in `collect_answers`.
+    fn run_in_background(
+        queue: Receiver<()>,
+        first_delay: Duration,
+        check: impl FnMut() -> Outcome + Send + 'static,
+    ) -> Receiver<Answer> {
+        let (results, answers) = mpsc::channel();
+        thread::spawn(move || run_checker(queue, results, || {}, first_delay, check));
+        answers
+    }
+
+    /// Reads answers until the checker ends. Fails if it stays silent for five seconds.
+    fn collect_answers(answers: Receiver<Answer>) -> Vec<Answer> {
+        let mut all = Vec::new();
+        loop {
+            match answers.recv_timeout(Duration::from_secs(5)) {
+                Ok(answer) => all.push(answer),
+                Err(RecvTimeoutError::Disconnected) => return all,
+                Err(RecvTimeoutError::Timeout) => panic!("the checker sent nothing for 5 seconds"),
+            }
+        }
+    }
+
+    /// Stands in for GitHub. It sends one click while it runs, then drops the sender, so the
+    /// checker ends once nothing else is queued.
+    fn fake_check(click: Option<Sender<()>>) -> impl FnMut() -> Outcome + Send + 'static {
+        let mut click = click;
+        move || {
+            if let Some(sender) = click.take() {
+                sender.send(()).unwrap();
+            }
+            Outcome::UpToDate
+        }
+    }
+
     #[test]
-    fn a_request_ends_the_wait_at_once() {
+    fn a_click_during_the_wait_starts_the_check_at_once() {
+        let (requests, queue) = mpsc::channel();
+        let answers = run_in_background(queue, Duration::from_secs(3600), fake_check(None));
+        requests.send(()).unwrap();
+        drop(requests);
+        let answers = collect_answers(answers);
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].manual, "a click answers a manual check");
+    }
+
+    #[test]
+    fn a_click_during_an_automatic_check_is_answered_by_it() {
+        let (requests, queue) = mpsc::channel();
+        let answers = run_in_background(queue, Duration::ZERO, fake_check(Some(requests)));
+        let answers = collect_answers(answers);
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].manual, "the click must be answered as manual");
+    }
+
+    #[test]
+    fn a_click_during_a_manual_check_starts_no_second_check() {
         let (requests, queue) = mpsc::channel();
         requests.send(()).unwrap();
-        // An hour would fail the test if the request did not interrupt the wait.
-        assert_eq!(next_check(&queue, Duration::from_secs(3600)), Some(true));
+        let answers =
+            run_in_background(queue, Duration::from_secs(3600), fake_check(Some(requests)));
+        let answers = collect_answers(answers);
+        assert_eq!(answers.len(), 1, "one click, one check and one toast");
+        assert!(answers[0].manual);
     }
 
     #[test]
@@ -341,15 +414,8 @@ mod tests {
     fn a_closed_request_channel_ends_the_checker() {
         let (requests, queue) = mpsc::channel::<()>();
         drop(requests);
-        assert_eq!(next_check(&queue, Duration::from_secs(3600)), None);
-    }
-
-    #[test]
-    fn a_request_during_an_automatic_check_is_answered_by_it() {
-        let (requests, queue) = mpsc::channel();
-        requests.send(()).unwrap();
-        assert!(drain_requests(&queue));
-        assert!(!drain_requests(&queue), "the requests were used up");
+        // Five seconds is only a bound: a closed channel must end the wait at once.
+        assert_eq!(next_check(&queue, Duration::from_secs(5)), None);
     }
 
     #[test]
