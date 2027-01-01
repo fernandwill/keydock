@@ -79,8 +79,8 @@ A user must never be left with no working keyboard.
 
 - Crates: `tray-icon` for the tray and menu, `windows` for Win32 calls.
 - Two tray icons: blocked (the keyboard with a red slash) and not blocked (the plain keyboard). Paused, suspended and inactive all use the plain icon; the tooltip names the exact state. It also names the keyboard that triggers the block, or says why keydock is inactive: no keyboard checked, no checked keyboard connected, or no Interception slot. A tooltip holds 127 UTF-16 units, so keydock cuts long keyboard names there.
-- Toast notifications only for errors, for example a missing DLL or driver, no built-in keyboard found, no Interception slot for an allowlisted keyboard, or settings that could not be saved. No toast for normal block and restore.
-- A toast is a tray balloon (`Shell_NotifyIconW` with `NIF_INFO`), which Windows 10 and 11 show as a toast without an app ID or Start menu shortcut; a portable zip has neither. The balloon names tray-icon's private icon ID, so the `tray-icon` pin must stay exact. If the shell refuses the balloon, keydock shows the error in a dialog instead.
+- Toast notifications for errors, for example a missing DLL or driver, no built-in keyboard found, no Interception slot for an allowlisted keyboard, or settings that could not be saved. No toast for normal block and restore. The one other toast answers a **Check for updates** click the user made (see Updates); automatic update checks never toast.
+- A toast is a tray balloon (`Shell_NotifyIconW` with `NIF_INFO`), which Windows 10 and 11 show as a toast without an app ID or Start menu shortcut; a portable zip has neither. The balloon names tray-icon's private icon ID, so the `tray-icon` pin must stay exact. If the shell refuses the balloon, keydock shows the message in a dialog instead.
 
 ## Config
 
@@ -98,8 +98,14 @@ A user must never be left with no working keyboard.
 
 - Notify only: keydock never downloads or replaces its own files, so it needs no update signature. If install-on-click is added later, sign each release with Ed25519 and embed the public key.
 - A background thread asks `api.github.com` for the latest release 60 seconds after startup, then every 24 hours, or an hour after a failed check. The delay keeps startup, and the short-lived keydocks in the desktop check, free of network requests. GitHub allows 60 unauthenticated requests per hour per address.
+- **Check for updates** in the tray menu makes the thread check at once, also during the 60 second delay or a wait. A manual check restarts the 24 hour wait. Clicks that arrive during one check share its answer, so they cause no extra request.
 - The release tag must be `vMAJOR.MINOR.PATCH`; keydock compares it with its own `Cargo.toml` version as numbers. HTTP 404 means no release yet and counts as up to date.
-- A newer release adds an **Update available** item at the top of the tray menu and a note in the tooltip. A failed check adds an item with the reason, so the failure is visible without a dialog. It opens the release page like the update item: muda cannot gray out an item it disables.
+- A newer release adds a **Download update vX.Y.Z** item at the top of the tray menu and a note in the tooltip. The item opens the release page. A failed check adds an **Update check failed** item with the reason, so the failure is visible without a dialog. It opens the release page too: muda cannot gray out an item it disables.
+- **Check for updates** is always in the tray menu, above Quit. The menu closes on a click, so the answer comes as a toast, and only for a manual check:
+  - Up to date: `keydock <running version> is up to date.`
+  - Update available: `Update available: vX.Y.Z. You run <running version>.` and how to open the release page.
+  - Failed: `Update check failed: <reason>`, as an error toast.
+  - Automatic checks stay silent. The item is never disabled to show progress: muda cannot gray it out, so a click during a check joins that check.
 - The repository comes from the `repository` field in `Cargo.toml`; a unit test checks it points at GitHub.
 
 ## Release

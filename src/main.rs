@@ -28,7 +28,7 @@ use tray_icon::{
     Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu},
 };
-use update::Outcome;
+use update::{Answer, Outcome};
 use windows::{
     Win32::{
         Foundation::{
@@ -37,11 +37,13 @@ use windows::{
         System::Threading::{CreateMutexW, GetCurrentThreadId},
         UI::{
             Shell::{
-                NIF_INFO, NIIF_ERROR, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
+                NIF_INFO, NIIF_ERROR, NIIF_INFO, NIM_MODIFY, NOTIFY_ICON_INFOTIP_FLAGS,
+                NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
             },
             WindowsAndMessaging::{
-                DispatchMessageW, GetMessageW, KillTimer, MB_ICONERROR, MSG, MessageBoxW,
-                PostThreadMessageW, SW_SHOWNORMAL, SetTimer, TranslateMessage, WM_APP, WM_TIMER,
+                DispatchMessageW, GetMessageW, KillTimer, MB_ICONERROR, MB_ICONINFORMATION,
+                MESSAGEBOX_STYLE, MSG, MessageBoxW, PostThreadMessageW, SW_SHOWNORMAL, SetTimer,
+                TranslateMessage, WM_APP, WM_TIMER,
             },
         },
     },
@@ -62,33 +64,59 @@ const TOOLTIP_NAME_CHARS: usize = 24;
 
 fn main() -> ExitCode {
     if let Err(error) = run() {
-        show_error(&format!("keydock could not continue: {error}"));
+        show_message(
+            &format!("keydock could not continue: {error}"),
+            Toast::Error,
+        );
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn show_error(message: &str) {
-    unsafe { MessageBoxW(None, &HSTRING::from(message), w!("keydock"), MB_ICONERROR) };
+/// An error, or the answer to a click the user made.
+#[derive(Clone, Copy)]
+enum Toast {
+    Info,
+    Error,
 }
 
-/// Shows `message` as an error toast from the tray icon, or as a dialog if the shell refuses.
+impl Toast {
+    fn balloon(self) -> NOTIFY_ICON_INFOTIP_FLAGS {
+        match self {
+            Self::Info => NIIF_INFO,
+            Self::Error => NIIF_ERROR,
+        }
+    }
+
+    fn dialog(self) -> MESSAGEBOX_STYLE {
+        match self {
+            Self::Info => MB_ICONINFORMATION,
+            Self::Error => MB_ICONERROR,
+        }
+    }
+}
+
+fn show_message(message: &str, toast: Toast) {
+    unsafe { MessageBoxW(None, &HSTRING::from(message), w!("keydock"), toast.dialog()) };
+}
+
+/// Shows `message` as a toast from the tray icon, or as a dialog if the shell refuses.
 /// Never waits for the user: the message loop must keep running to unblock the keyboard.
-fn notify_error(tray: &TrayIcon, message: &str) {
+fn notify(toast: Toast, tray: &TrayIcon, message: &str) {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: HWND(tray.window_handle()),
         uID: TRAY_ICON_ID,
         uFlags: NIF_INFO,
-        dwInfoFlags: NIIF_ERROR,
+        dwInfoFlags: toast.balloon(),
         ..Default::default()
     };
     copy_wide(&mut data.szInfoTitle, "keydock");
     copy_wide(&mut data.szInfo, message);
-    // Fails if tray-icon ever changes its icon ID; the dialog keeps the error visible then.
+    // Fails if tray-icon ever changes its icon ID; the dialog keeps the message visible then.
     if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
         let message = message.to_string();
-        thread::spawn(move || show_error(&message));
+        thread::spawn(move || show_message(&message, toast));
     }
 }
 
@@ -154,10 +182,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         Ok(driver) => (Ok(driver.keyboards()), Some(driver)),
         Err(error) => (Err(error), None),
     };
+    // The checker thread stops when this sender is dropped, that is, when the app ends.
+    let (check_requests, requests) = mpsc::channel();
     let (menu, found, items) = build_menu(&notices, &keyboards, &settings.config)?;
     let (tray, menu_events, icon_presses) = build_tray(&menu)?;
     if let Err(error) = session::watch(HWND(tray.window_handle())) {
-        notify_error(
+        notify(
+            Toast::Error,
             &tray,
             &format!(
                 "keydock cannot see when Windows locks ({}), so the built-in keyboard can stay \
@@ -167,7 +198,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
     if let Some(message) = startup_error(&keyboards, &found) {
-        notify_error(&tray, &message);
+        notify(Toast::Error, &tray, &message);
     }
     // Spawned before the first refresh: the thread clears any filter left on the built-in
     // keyboard before it reads the first device set.
@@ -190,6 +221,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         update: MenuItem::new("", true, None),
         update_shown: false,
         update_note: None,
+        check: items.check,
+        check_requests,
         pause: items.pause,
         reenable: items.reenable,
         login: items.login,
@@ -212,7 +245,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     app.refresh();
 
     let (results, update_results) = mpsc::channel();
-    update::spawn_checker(results, move || wake(main_thread));
+    update::spawn_checker(requests, results, move || wake(main_thread));
     app.message_loop(&update_results, &menu_events, &icon_presses)
 }
 
@@ -227,6 +260,7 @@ struct MenuItems {
     pause: CheckMenuItem,
     reenable: MenuItem,
     login: CheckMenuItem,
+    check: MenuItem,
     quit: MenuItem,
 }
 
@@ -264,6 +298,7 @@ fn build_menu(
         // Always enabled: muda disables items without graying them, so a disabled item looks clickable.
         reenable: MenuItem::new("Re-enable until next connect", true, None),
         login: CheckMenuItem::new("Start at login", true, login, None),
+        check: MenuItem::new("Check for updates", true, None),
         quit: MenuItem::new("Quit", true, None),
     };
     menu.append_items(&[
@@ -272,6 +307,7 @@ fn build_menu(
         &items.reenable,
         &PredefinedMenuItem::separator(),
         &items.login,
+        &items.check,
         &PredefinedMenuItem::separator(),
         &items.quit,
     ])?;
@@ -695,6 +731,8 @@ struct App {
     update: MenuItem,
     update_shown: bool,
     update_note: Option<String>,
+    check: MenuItem,
+    check_requests: mpsc::Sender<()>,
     pause: CheckMenuItem,
     reenable: MenuItem,
     login: CheckMenuItem,
@@ -790,11 +828,14 @@ impl App {
             let on = self.login.is_checked();
             if let Err(error) = autostart::set(on) {
                 self.login.set_checked(!on);
-                notify_error(
+                notify(
+                    Toast::Error,
                     &self.tray,
                     &format!("keydock could not change Start at login: {error}"),
                 );
             }
+        } else if id == self.check.id() {
+            self.request_check();
         } else if let Some(vid_pid) = self.found.checkboxes.get(id) {
             let allowlist = &mut self.settings.config.allowlist;
             if !allowlist.remove(vid_pid) {
@@ -806,7 +847,8 @@ impl App {
         self.refresh();
         // After the refresh, so a slow disk does not delay an unblock.
         if save && let Err(error) = self.settings.save() {
-            notify_error(
+            notify(
+                Toast::Error,
                 &self.tray,
                 &format!(
                     "keydock could not save its settings: {error}\nThe change applies until \
@@ -817,9 +859,22 @@ impl App {
         true
     }
 
+    /// Asks the checker thread for an answer. The send never waits, so the message loop does not
+    /// either.
+    fn request_check(&self) {
+        if self.check_requests.send(()).is_err() {
+            notify(
+                Toast::Error,
+                &self.tray,
+                "keydock could not check for updates: its update thread has stopped. Restart \
+                 keydock to check again.",
+            );
+        }
+    }
+
     fn message_loop(
         &mut self,
-        update_results: &mpsc::Receiver<Outcome>,
+        update_results: &mpsc::Receiver<Answer>,
         clicks: &mpsc::Receiver<MenuId>,
         icon_presses: &mpsc::Receiver<()>,
     ) -> Result<(), Box<dyn Error>> {
@@ -834,10 +889,19 @@ impl App {
                 },
             }
             // Drained on every message: a thread message posted while the menu is open never arrives here.
-            for result in update_results.try_iter() {
+            for answer in update_results.try_iter() {
+                if answer.manual {
+                    let toast = match answer.outcome {
+                        Outcome::Failed(_) => Toast::Error,
+                        Outcome::UpToDate | Outcome::Available(_) => Toast::Info,
+                    };
+                    let text = update::message(&answer.outcome, env!("CARGO_PKG_VERSION"));
+                    notify(toast, &self.tray, &text);
+                }
                 // The update notice is not worth stopping keydock for.
-                if let Err(error) = self.show_update(result) {
-                    notify_error(
+                if let Err(error) = self.show_update(answer.outcome) {
+                    notify(
+                        Toast::Error,
                         &self.tray,
                         &format!("keydock could not show the update check: {error}"),
                     );
@@ -887,7 +951,8 @@ impl App {
                 self.found.scan_failed();
                 self.rescans.stop();
                 self.refresh();
-                notify_error(
+                notify(
+                    Toast::Error,
                     &self.tray,
                     &format!("keydock could not update the keyboard list: {error}"),
                 );
@@ -896,7 +961,8 @@ impl App {
                 // Dropping joins the finished thread. Its driver connection closed, which
                 // cleared the filters, so the built-in keyboard already works.
                 self.blocker = None;
-                notify_error(
+                notify(
+                    Toast::Error,
                     &self.tray,
                     "keydock's input thread stopped, so the built-in keyboard is no longer \
                      blocked. Restart keydock to block it again.",
@@ -940,7 +1006,7 @@ impl App {
                 .found
                 .slot_warning(&self.settings.config.allowlist, &mut self.slot_warned)
         {
-            notify_error(&self.tray, &message);
+            notify(Toast::Error, &self.tray, &message);
         }
         Ok(())
     }
@@ -957,7 +1023,7 @@ impl App {
             }
             Outcome::Available(tag) => {
                 self.update_note = Some(format!("update {tag} available"));
-                self.show_update_item(format!("Update available: {tag}"))?;
+                self.show_update_item(format!("Download update {tag}"))?;
             }
             Outcome::Failed(reason) => {
                 self.update_note = None;
@@ -992,7 +1058,8 @@ fn open_releases_page(tray: &TrayIcon) {
         )
     };
     if result.0 as isize <= SHELL_EXECUTE_MAX_ERROR {
-        notify_error(
+        notify(
+            Toast::Error,
             tray,
             &format!("keydock could not open {}", update::RELEASES_PAGE),
         );

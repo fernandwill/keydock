@@ -28,6 +28,7 @@ Look for the keyboard icon in the Windows notification area (check hidden icons 
 | **Pause keydock** | Keeps the built-in keyboard on until you click it again. The setting stays after a restart. |
 | **Re-enable until next connect** | Turns the built-in keyboard on until an allowlisted keyboard connects again. |
 | **Start at login** | Starts keydock when you sign in. See [Start at login](#start-at-login). |
+| **Check for updates** | Asks GitHub for the latest release now and shows the result in a notification. See [Update notice](#update-notice). |
 | **Quit** | Exits keydock. The built-in keyboard works again at once. |
 
 Only one keydock runs per Windows session. If keydock is already running, a second start exits at once with no message. There is no application window.
@@ -72,7 +73,9 @@ If the file exists but cannot be read or is not valid TOML, keydock starts with 
 
 ## Update notice
 
-About 60 seconds after it starts, and then every 24 hours, keydock asks GitHub for the latest release of this repository (`api.github.com/repos/<owner>/keydock/releases/latest`, User-Agent `keydock/<version>`). It sends nothing else. If the release is newer than the running version, the tray menu shows **Update available: vX.Y.Z**, which opens the release page, and the tooltip says so too. If the check fails, the menu shows an **Update check failed** item with the reason, which also opens the release page, and keydock tries again after an hour. keydock never downloads or installs anything itself.
+About 60 seconds after it starts, and then every 24 hours, keydock asks GitHub for the latest release of this repository (`api.github.com/repos/<owner>/keydock/releases/latest`, User-Agent `keydock/<version>`). It sends nothing else. If the release is newer than the running version, the tray menu shows **Download update vX.Y.Z** at the top, which opens the release page, and the tooltip says so too. If the check fails, the menu shows an **Update check failed** item with the reason, which also opens the release page, and keydock tries again after an hour. keydock never downloads or installs anything itself.
+
+To check now, click **Check for updates** in the tray menu. keydock then shows a notice with the result: the running version if it is current, the new version if one is out, or the reason if the check failed.
 
 ## Run from source
 

@@ -1,4 +1,10 @@
-use std::{ffi::c_void, ptr, sync::mpsc::Sender, thread, time::Duration};
+use std::{
+    ffi::c_void,
+    ptr,
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    thread,
+    time::Duration,
+};
 use windows::{
     Win32::Networking::WinHttp::{
         INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
@@ -20,30 +26,77 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const MAX_BODY_BYTES: usize = 1 << 20;
 const READ_CHUNK_BYTES: usize = 8192;
 
+/// The result of one check. `manual` means a click on **Check for updates** waits for it.
+pub struct Answer {
+    pub manual: bool,
+    pub outcome: Outcome,
+}
+
 /// Checks for a newer release after FIRST_CHECK_DELAY and then daily, or after RETRY_INTERVAL if a
-/// check failed. `wake` runs after each send.
-pub fn spawn_checker(results: Sender<Outcome>, wake: impl Fn() + Send + 'static) {
+/// check failed. A send on `requests` checks at once, also during a wait. Each result goes to
+/// `results`, and `wake` runs after each send. The thread ends when either channel closes.
+pub fn spawn_checker(
+    requests: Receiver<()>,
+    results: Sender<Answer>,
+    wake: impl Fn() + Send + 'static,
+) {
     thread::spawn(move || {
-        thread::sleep(FIRST_CHECK_DELAY);
+        let mut wait = FIRST_CHECK_DELAY;
         loop {
-            let result = match api_path() {
+            let Some(asked) = next_check(&requests, wait) else {
+                return;
+            };
+            let outcome = match api_path() {
                 None => Outcome::Failed("the repository is not on GitHub".into()),
                 Some(path) => match fetch(&path) {
                     Ok((status, body)) => outcome(status, &body, env!("CARGO_PKG_VERSION")),
                     Err(error) => Outcome::Failed(describe(&error)),
                 },
             };
-            let pause = match result {
+            // A click during the check gets this answer too, so it needs no second request. Drained
+            // first: `asked ||` would skip the drain and leave the click for another check.
+            let manual = drain_requests(&requests) || asked;
+            let pause = match outcome {
                 Outcome::Failed(_) => RETRY_INTERVAL,
                 Outcome::UpToDate | Outcome::Available(_) => CHECK_INTERVAL,
             };
-            if results.send(result).is_err() {
+            if results.send(Answer { manual, outcome }).is_err() {
                 return;
             }
             wake();
-            thread::sleep(pause);
+            wait = pause;
         }
     });
+}
+
+/// Waits up to `wait` for a request. `Some(true)` for a request, `Some(false)` when the wait ends
+/// first, and `None` once the sender is gone. Requests that queue up meanwhile count as one.
+fn next_check(requests: &Receiver<()>, wait: Duration) -> Option<bool> {
+    match requests.recv_timeout(wait) {
+        Ok(()) => {
+            drain_requests(requests);
+            Some(true)
+        }
+        Err(RecvTimeoutError::Timeout) => Some(false),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+/// Takes every queued request; returns whether there were any.
+fn drain_requests(requests: &Receiver<()>) -> bool {
+    requests.try_iter().count() > 0
+}
+
+/// The toast text that answers a manual check. `current` is the running version.
+pub fn message(outcome: &Outcome, current: &str) -> String {
+    match outcome {
+        Outcome::UpToDate => format!("keydock {current} is up to date."),
+        Outcome::Available(tag) => format!(
+            "Update available: {tag}. You run {current}. Click \"Download update {tag}\" in the \
+             tray menu to open the release page."
+        ),
+        Outcome::Failed(reason) => format!("Update check failed: {reason}"),
+    }
 }
 
 fn describe(error: &Error) -> String {
@@ -194,6 +247,7 @@ fn version(tag: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     fn release(tag: &str) -> String {
         format!(r#"{{"url":"https://api.github.com/x","tag_name":"{tag}","name":"keydock {tag}"}}"#)
@@ -257,6 +311,70 @@ mod tests {
             panic!("403 must fail");
         };
         assert!(reason.contains("403"), "{reason}");
+    }
+
+    #[test]
+    fn a_request_ends_the_wait_at_once() {
+        let (requests, queue) = mpsc::channel();
+        requests.send(()).unwrap();
+        // An hour would fail the test if the request did not interrupt the wait.
+        assert_eq!(next_check(&queue, Duration::from_secs(3600)), Some(true));
+    }
+
+    #[test]
+    fn a_wait_without_a_request_ends_as_automatic() {
+        let (_requests, queue) = mpsc::channel::<()>();
+        assert_eq!(next_check(&queue, Duration::ZERO), Some(false));
+    }
+
+    #[test]
+    fn repeated_requests_share_one_check() {
+        let (requests, queue) = mpsc::channel();
+        for _ in 0..3 {
+            requests.send(()).unwrap();
+        }
+        assert_eq!(next_check(&queue, Duration::ZERO), Some(true));
+        assert_eq!(queue.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_closed_request_channel_ends_the_checker() {
+        let (requests, queue) = mpsc::channel::<()>();
+        drop(requests);
+        assert_eq!(next_check(&queue, Duration::from_secs(3600)), None);
+    }
+
+    #[test]
+    fn a_request_during_an_automatic_check_is_answered_by_it() {
+        let (requests, queue) = mpsc::channel();
+        requests.send(()).unwrap();
+        assert!(drain_requests(&queue));
+        assert!(!drain_requests(&queue), "the requests were used up");
+    }
+
+    #[test]
+    fn up_to_date_names_the_running_version() {
+        assert_eq!(
+            message(&Outcome::UpToDate, "0.1.4"),
+            "keydock 0.1.4 is up to date."
+        );
+    }
+
+    #[test]
+    fn an_available_release_says_how_to_get_it() {
+        assert_eq!(
+            message(&Outcome::Available("v0.2.0".into()), "0.1.4"),
+            "Update available: v0.2.0. You run 0.1.4. Click \"Download update v0.2.0\" in the \
+             tray menu to open the release page."
+        );
+    }
+
+    #[test]
+    fn a_failed_check_shows_the_reason() {
+        assert_eq!(
+            message(&Outcome::Failed("GitHub answered HTTP 403".into()), "0.1.4"),
+            "Update check failed: GitHub answered HTTP 403"
+        );
     }
 
     #[test]
