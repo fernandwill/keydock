@@ -54,6 +54,9 @@ use windows::{
 // on the development laptop. keydock scans again at this interval for this long after a report.
 const RESCAN_INTERVAL_MS: u32 = 250;
 const RESCAN_WINDOW: Duration = Duration::from_secs(5);
+// Windows can refuse the session notices (RPC_S_INVALID_BINDING) until Remote Desktop services
+// are ready, so the registration is retried at this interval.
+const SESSION_RETRY_MS: u32 = 5000;
 // ShellExecuteW reports success with a value above this.
 const SHELL_EXECUTE_MAX_ERROR: isize = 32;
 // tray-icon 0.26.1 gives its only icon this private shell ID (see tests/tray_quit.py).
@@ -186,17 +189,22 @@ fn run() -> Result<(), Box<dyn Error>> {
     let (check_requests, requests) = mpsc::channel();
     let (menu, found, items) = build_menu(&notices, &keyboards, &settings.config)?;
     let (tray, menu_events, icon_presses) = build_tray(&menu)?;
-    if let Err(error) = session::watch(HWND(tray.window_handle())) {
-        notify(
-            Toast::Error,
-            &tray,
-            &format!(
-                "keydock cannot read whether Windows is locked ({}), so it does not block the \
-                 built-in keyboard until Windows reports a lock or unlock.",
-                error.message()
-            ),
-        );
-    }
+    let session_retry = match session::watch(HWND(tray.window_handle())) {
+        Ok(()) => 0,
+        Err(error) => {
+            notify(
+                Toast::Error,
+                &tray,
+                &format!(
+                    "keydock cannot read whether Windows is locked ({}), so it does not block the \
+                     built-in keyboard until it can.",
+                    error.message()
+                ),
+            );
+            // If this fails, keydock blocks nothing until a lock or unlock notice, or a restart.
+            unsafe { SetTimer(None, 0, SESSION_RETRY_MS, None) }
+        }
+    };
     if let Some(message) = startup_error(&keyboards, &found) {
         notify(Toast::Error, &tray, &message);
     }
@@ -233,6 +241,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         chords,
         changes,
         rescans: Rescans::default(),
+        session_retry,
         slot_warned: Vec::new(),
         _watch: watch,
         found,
@@ -746,6 +755,8 @@ struct App {
     chords: mpsc::Receiver<()>,
     changes: mpsc::Receiver<Change>,
     rescans: Rescans,
+    /// Timer that retries `session::watch`; 0 when none runs.
+    session_retry: usize,
     /// VID:PID of the checked keyboards without a slot at the last warning check.
     slot_warned: Vec<String>,
     _watch: Option<KeyboardWatch>,
@@ -969,9 +980,25 @@ impl App {
                 );
                 self.refresh();
             }
+            if self.session_retry != 0
+                && message.message == WM_TIMER
+                && message.wParam.0 == self.session_retry
+            {
+                self.retry_session_watch();
+            }
             if self.tray_stale.get() {
                 self.refresh();
             }
+        }
+    }
+
+    /// Retries the lock-state watch until it works. Later failures are not shown: the first
+    /// toast already said that blocking waits for it.
+    fn retry_session_watch(&mut self) {
+        if session::watch(HWND(self.tray.window_handle())).is_ok() {
+            // A timer that fails to stop only causes ticks, which the nonzero check ignores.
+            let _ = unsafe { KillTimer(None, self.session_retry) };
+            self.session_retry = 0;
         }
     }
 

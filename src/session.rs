@@ -19,6 +19,10 @@ use windows::{
 // A static, so the input thread can read it even while the main thread is busy.
 static LOCKED: AtomicBool = AtomicBool::new(true);
 
+// Set when each step succeeds, so a retry repeats only the steps that failed.
+static HOOKED: AtomicBool = AtomicBool::new(false);
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
 // WTSINFOEX level 1 is the one that carries SessionFlags.
 const WTS_INFO_LEVEL_1: u32 = 1;
 
@@ -28,13 +32,20 @@ pub fn locked() -> bool {
 }
 
 /// Follows the session's lock state through `window`, which must belong to the calling thread.
-/// It stays registered until the process exits.
+/// It stays registered until the process exits. Call again after an error: a step that already
+/// succeeded is not repeated, so the window is hooked and registered at most once.
 pub fn watch(window: HWND) -> Result<()> {
     unsafe {
-        SetWindowSubclass(window, Some(on_message), 0, 0).ok()?;
-        // Registered before the read: a change after this point is queued for this thread and
-        // applied after the read, so it is not lost.
-        WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)?;
+        if !HOOKED.load(Ordering::Relaxed) {
+            SetWindowSubclass(window, Some(on_message), 0, 0).ok()?;
+            HOOKED.store(true, Ordering::Relaxed);
+        }
+        if !REGISTERED.load(Ordering::Relaxed) {
+            // Registered before the read: a change after this point is queued for this thread and
+            // applied after the read, so it is not lost.
+            WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)?;
+            REGISTERED.store(true, Ordering::Relaxed);
+        }
     }
     // A failed read keeps the state: locked at startup, or what a notice has said since.
     LOCKED.store(read_locked()?, Ordering::Relaxed);
