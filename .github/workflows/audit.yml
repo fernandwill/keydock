@@ -1,0 +1,28 @@
+name: audit
+
+# Kept out of test.yml and release.yml so a new advisory never blocks a build or a release.
+on:
+  push:
+    branches: ["**"]
+    paths: [Cargo.lock]
+  pull_request:
+  # Advisories appear without a push, so a weekly run finds them on an idle repo.
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Audit Cargo.lock against RustSec
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit
